@@ -1,14 +1,18 @@
 //! Byte inspects the rolling host journal and, while the container view
 //! is open, a summary of that view's most recent snapshot.
 mod containers;
+mod patterns;
+mod scene;
 mod voice;
 use super::{format as fmt, glyph::Glyph, style::*};
 use crate::insights::{Finding, Journal, Pattern, Report, Topic};
+use crate::patterns::{Finding as ProcessFinding, Kind, Report as ProcessReport, Reports};
 use eframe::egui::*;
+use patterns::Query;
 use std::time::{Duration, Instant};
 use voice::{Ask, Speech, amount, elapsed, wh};
 
-pub const WINDOWS: [u64; 3] = [900, 1800, 3600];
+pub use crate::patterns::WINDOWS;
 const ANIMATION: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/byte.rgba"));
 
 pub fn input_id() -> Id {
@@ -20,6 +24,16 @@ enum Conversation {
     Auto,
     Selected(Topic, bool),
     Question(Ask),
+    Patterns(Query, Option<ProcessKey>),
+    NoProcessMatch,
+}
+
+// A refreshed list can reorder or change values. Follow a reading by
+// process instance and kind, never by row number or executable name.
+type ProcessKey = (u32, u64, std::mem::Discriminant<Kind>);
+
+fn process_key(f: &ProcessFinding) -> ProcessKey {
+    (f.pid, f.started, std::mem::discriminant(&f.kind))
 }
 
 pub struct Byte {
@@ -27,55 +41,106 @@ pub struct Byte {
     pub window: u64,
     pub journal: Journal,
     report: Report,
+    processes: Reports,
+    pattern_rows: Vec<usize>,
+    show_patterns: bool,
     containers: Option<containers::Summary>,
-    texture: TextureHandle,
+    scene: scene::Scene,
     draft: String,
     last: Option<Instant>,
     highlights: Vec<usize>,
     talk: Conversation,
     next: usize,
     turn: f64,
-    next_blink: Instant,
-    blinking: bool,
     speech: Speech,
     reset_scroll: bool,
 }
 
-const CHATTER: [Ask; 8] = [
-    Ask::Recap,
-    Ask::Apps,
-    Ask::Network,
-    Ask::Spikes,
-    Ask::Energy,
-    Ask::Change,
-    Ask::Disk,
-    Ask::Temperatures(None),
+// Give a different process a turn every five observations. Skip these
+// slots until the sampler has evidence of an interesting pattern.
+const CHATTER: [Option<Ask>; 10] = [
+    Some(Ask::Recap),
+    None,
+    Some(Ask::Apps),
+    Some(Ask::Network),
+    Some(Ask::Spikes),
+    Some(Ask::Energy),
+    None,
+    Some(Ask::Change),
+    Some(Ask::Disk),
+    Some(Ask::Temperatures(None)),
 ];
 
 impl Byte {
     pub fn new(ctx: &Context, enabled: bool, window: u64) -> Self {
-        let texture = ctx.load_texture(
-            "Byte's desk",
-            ColorImage::from_rgba_unmultiplied([160, 56 * 5], ANIMATION),
-            TextureOptions::NEAREST,
-        );
         Self {
             enabled,
             window,
             journal: Journal::default(),
             report: Report::default(),
+            processes: Reports::default(),
+            pattern_rows: Vec::new(),
+            show_patterns: false,
             containers: None,
-            texture,
+            scene: scene::Scene::new(ctx),
             draft: String::new(),
             last: None,
             highlights: Vec::new(),
             talk: Conversation::Auto,
             next: 0,
             turn: 0.,
-            next_blink: Instant::now() + Duration::from_secs(28),
-            blinking: false,
             speech: voice::answer(Ask::Recap, &Report::default(), None),
             reset_scroll: true,
+        }
+    }
+
+    pub(super) fn set_patterns(&mut self, reports: Reports) {
+        self.processes = reports;
+        self.update_patterns();
+    }
+
+    fn update_patterns(&mut self) {
+        let mut pinned = None;
+        if let Conversation::Patterns(query, id) = self.talk {
+            // When a question has an answer, do not switch processes on a
+            // refresh. A question asked during warm-up can still get one.
+            pinned = id.or_else(|| patterns::pick(self.process_report(), query, None, None));
+            self.speak(Conversation::Patterns(query, pinned));
+        }
+        self.pattern_rows = patterns::overview(self.process_report(), pinned);
+    }
+
+    fn process_report(&self) -> &ProcessReport {
+        let index = WINDOWS.iter().position(|&w| w == self.window).unwrap_or(0);
+        &self.processes[index]
+    }
+
+    pub(super) fn process_note(&self, pid: u32, started: u64) -> Option<String> {
+        let f = self
+            .process_report()
+            .findings
+            .iter()
+            .find(|f| f.pid == pid && f.started == started)?;
+        let (name, amount) = patterns::label(f.kind);
+        Some(format!(
+            "{name}   {amount}    ·    {} observed",
+            elapsed(f.observed)
+        ))
+    }
+
+    fn ask_patterns(&mut self, query: Query, target: Option<&patterns::Target>) {
+        let previous = match self.talk {
+            Conversation::Patterns(last, id) if last == query => id,
+            _ => None,
+        };
+        let selected = patterns::pick(self.process_report(), query, previous, target);
+        self.show_patterns = true;
+        self.reset_scroll = true;
+        self.pattern_rows = patterns::overview(self.process_report(), selected);
+        if target.is_some() && selected.is_none() {
+            self.speak(Conversation::NoProcessMatch);
+        } else {
+            self.speak(Conversation::Patterns(query, selected));
         }
     }
 
@@ -114,9 +179,22 @@ impl Byte {
     fn speak(&mut self, choice: Conversation) {
         self.talk = choice;
         self.speech = match choice {
-            Conversation::Auto => {
-                voice::answer(CHATTER[self.next % CHATTER.len()], &self.report, None)
-            }
+            Conversation::Auto => match CHATTER[self.next % CHATTER.len()] {
+                Some(ask) => voice::answer(ask, &self.report, None),
+                None => patterns::answer(Query::Patterns, self.process_report(), self.next / 5),
+            },
+            Conversation::NoProcessMatch => Speech {
+                text: "I have no matching pattern for that app in this window. I only follow running processes.".into(),
+                focus: None, pose: 0,
+            },
+            Conversation::Patterns(query, None) => patterns::answer(query, self.process_report(), 0),
+            Conversation::Patterns(_, Some(id)) => self.process_report().findings.iter()
+                .find(|f| process_key(f) == id)
+                .map(patterns::describe)
+                .unwrap_or_else(|| Speech {
+                    text: "That pattern has cleared or the process has closed. Pick another reading below.".into(),
+                    focus: None, pose: 0,
+                }),
             Conversation::Question(ask) => {
                 voice::answer(ask, &self.report, self.containers.as_ref())
             }
@@ -147,14 +225,17 @@ impl Byte {
             self.next = self.next.wrapping_add(1);
             let topic = CHATTER[self.next % CHATTER.len()];
             let skip = match topic {
-                Ask::Temperatures(_) => {
+                None => self.process_report().findings.is_empty(),
+                Some(Ask::Temperatures(_)) => {
                     self.report.cpu_peak_c.is_none() && self.report.gpu_peak_c.is_none()
                 }
-                Ask::Apps => self.report.cpu_leader.is_none() && self.report.gpu_leader.is_none(),
-                Ask::Change => self.report.memory_delta.is_none(),
-                Ask::Energy => self.report.energy.is_none(),
-                Ask::Disk => self.report.disk.is_none(),
-                Ask::Network => self.report.network.is_none(),
+                Some(Ask::Apps) => {
+                    self.report.cpu_leader.is_none() && self.report.gpu_leader.is_none()
+                }
+                Some(Ask::Change) => self.report.memory_delta.is_none(),
+                Some(Ask::Energy) => self.report.energy.is_none(),
+                Some(Ask::Disk) => self.report.disk.is_none(),
+                Some(Ask::Network) => self.report.network.is_none(),
                 _ => false,
             };
             if skip {
@@ -172,7 +253,10 @@ impl Byte {
         self.reset_scroll = true;
         self.rebuild();
         self.turn = 0.;
-        self.speak(Conversation::Auto);
+        self.update_patterns();
+        if !matches!(self.talk, Conversation::Patterns(..)) {
+            self.speak(Conversation::Auto);
+        }
     }
 
     fn refresh(&mut self) {
@@ -206,8 +290,13 @@ impl Byte {
             {
                 self.speak(self.talk);
             }
-        } else if !matches!(self.talk, Conversation::Question(Ask::Containers(_))) {
-            // A host reading cannot refresh a container snapshot.
+        } else if !matches!(
+            self.talk,
+            Conversation::Question(Ask::Containers(_))
+                | Conversation::Patterns(..)
+                | Conversation::NoProcessMatch
+        ) {
+            // Process findings and container snapshots have their own cadence.
             self.speak(self.talk);
         }
     }
@@ -217,31 +306,31 @@ impl Byte {
             return;
         }
         let (ask, span) = voice::parse(&self.draft);
+        let (pattern, target) = match ask {
+            Ask::Containers(_)
+            | Ask::Window
+            | Ask::Help
+            | Ask::Temperatures(_)
+            | Ask::PowerDraw { .. }
+            | Ask::Energy => (None, None),
+            _ => {
+                let target = patterns::Target::parse(&self.draft);
+                let query = patterns::parse(&self.draft)
+                    .or_else(|| target.as_ref().map(|_| patterns::target_query(&self.draft)));
+                (query, target)
+            }
+        };
         self.draft.clear();
         if let Some(w) = span {
             self.reset_window(w);
         }
-        self.speak(Conversation::Question(ask));
+        if let Some(query) = pattern {
+            self.ask_patterns(query, target.as_ref());
+        } else {
+            self.speak(Conversation::Question(ask));
+        }
     }
 
-    /// Start blinks on an existing repaint. The only additional wakeup
-    /// needed is for the end of the blink in a non-animating modal.
-    fn blink(&mut self, ctx: &Context, now: Instant) -> bool {
-        if now < self.next_blink {
-            return self.blinking;
-        }
-        self.blinking = !self.blinking;
-        let wait = if self.blinking {
-            Duration::from_millis(115)
-        } else {
-            Duration::from_secs(31)
-        };
-        self.next_blink = now + wait;
-        if self.blinking {
-            ctx.request_repaint_after(wait);
-        }
-        self.blinking
-    }
     pub fn draw(&mut self, ui: &mut Ui, r: Rect, motion: bool, paused: bool) -> bool {
         if !ui.input(|i| i.pointer.primary_down()) {
             self.refresh();
@@ -278,28 +367,11 @@ impl Byte {
             scene_width,
             (scene_width * 56. / 160.).round(),
         );
-        let picture = click(ui, scene, "cycle-byte");
-        let pose = if paused {
-            4
-        } else if !motion {
-            0
-        } else if picture.hovered() {
-            1
-        } else if self.blink(ui.ctx(), Instant::now()) {
-            4
-        } else {
-            self.speech.pose
-        };
-        let v = pose as f32 * 0.2;
-        p.image(
-            self.texture.id(),
-            scene,
-            Rect::from_min_max(pos2(0., v), pos2(1., v + 0.2)),
-            Color32::WHITE,
-        );
-        hline(&p, scene.left(), scene.top(), scene.width(), EDGE);
-        hline(&p, scene.left(), scene.bottom(), scene.width(), EDGE);
-        if picture.on_hover_text("Next observation").clicked() {
+        if self
+            .scene
+            .show(ui, scene, self.speech.pose, &self.report, motion, paused)
+            && self.talk == Conversation::Auto
+        {
             self.cycle();
         }
         let bubble = rect(x, scene.bottom() + 10., w, if tight { 70. } else { 85. });
@@ -355,11 +427,10 @@ impl Byte {
             size -= 0.5;
             galley = p.layout(line.clone(), sans(size), BRIGHT, area.width());
         }
-        let long_reply = matches!(self.talk, Conversation::Question(Ask::Containers(_)))
-            && galley.size().y > area.height();
+        let long_reply = galley.size().y > area.height();
         if long_reply {
-            // Multiple engines can exceed the narrowest speech bubble.
-            // Keep the full per-engine breakdown available on hover.
+            // Long app names and multiple engines can exceed a small bubble.
+            // Keep the full explanation available on hover.
             let mut job =
                 epaint::text::LayoutJob::simple(line.clone(), sans(size), BRIGHT, area.width());
             job.wrap.max_rows = if tight { 3 } else { 4 };
@@ -402,7 +473,7 @@ impl Byte {
             let cell_width = (w + 5.) / 3.;
             for (i, (ask, label)) in [
                 (Ask::Recap, "Recap"),
-                (Ask::Spikes, "Spikes"),
+                (Ask::Spikes, "I/O bursts"),
                 (Ask::Apps, "Top apps"),
             ]
             .into_iter()
@@ -427,6 +498,8 @@ impl Byte {
                     if hot { BRIGHT } else { INK },
                 );
                 if res.clicked() {
+                    self.show_patterns = false;
+                    self.reset_scroll = true;
                     self.speak(Conversation::Question(ask));
                 }
             }
@@ -478,28 +551,88 @@ impl Byte {
         ui.interact(info.expand(3.),ui.scope_id().with("about-byte"),Sense::hover())
             .on_hover_text("Byte uses local rules and records up to one hour in memory. Gaps and pauses are excluded. No data is sent or saved. Energy and traffic are integrated estimates.");
         hline(&p, x, y + 13., w, LINE);
-        let row_h = if tight { 21. } else { 27. };
-        let top = y + 17.;
-        self.totals(ui, &p, rect(x, top, w, 4. * row_h));
-        let y = top + 4. * row_h + if tight { 5. } else { 11. };
-        hline(&p, x, y, w, LINE);
+        let y = y + 13.;
         let heading = if tight { 16. } else { 22. };
-        left(&p, x, y + heading, "HIGHLIGHTS", pixel(20.), BRIGHT);
-        let count = self.highlights.len();
-        right(
-            &p,
-            right_edge,
-            y + heading,
-            if count == 0 {
-                String::new()
+        let half = (w + 6.) / 2.;
+        for (i, (label, count)) in [
+            ("HIGHLIGHTS", self.highlights.len()),
+            ("APP PATTERNS", self.pattern_rows.len()),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let tab = rect(x + i as f32 * half, y + heading - 13., half - 6., 26.);
+            let response = click(ui, tab, ("findings", i));
+            let active = self.show_patterns == (i == 1);
+            let hot = response.hovered() || response.has_focus();
+            if hot {
+                fill(&p, tab, RAISED);
+            }
+            let ink = if active || hot { BRIGHT } else { MUTED };
+            let text = left(&p, tab.left() + 3., tab.center().y, label, pixel(19.), ink);
+            left(
+                &p,
+                text.right() + 8.,
+                tab.center().y,
+                count,
+                mono(12.),
+                if count == 0 {
+                    DIM
+                } else if i == 0 {
+                    MINT
+                } else {
+                    VIOLET
+                },
+            );
+            if active {
+                hline(
+                    &p,
+                    tab.left(),
+                    tab.bottom() - 1.,
+                    tab.width(),
+                    if i == 0 { MINT } else { VIOLET },
+                );
+            }
+            let hint = if i == 1 {
+                "Look for apps using more memory, sustained load or recurring CPU bursts. Click again for another finding."
             } else {
-                count.to_string()
-            },
-            mono(12.0),
-            MUTED,
-        );
+                "Show this PC’s recent highlights"
+            };
+            if response.on_hover_text(hint).clicked() {
+                if i == 1 {
+                    self.ask_patterns(Query::Patterns, None);
+                } else {
+                    self.show_patterns = false;
+                    self.reset_scroll = true;
+                    self.speak(Conversation::Question(Ask::Recap));
+                }
+            }
+        }
+        let top = y + heading * 2.;
+        let separator = if self.show_patterns {
+            let partial = self.process_report().partial;
+            let message = if partial {
+                "Partial list  ·  2,048 process limit"
+            } else {
+                "Running apps only  ·  Clears on exit"
+            };
+            left(
+                &p,
+                x + 3.,
+                top + 12.,
+                message,
+                sans(12.),
+                if partial { GOLD } else { MUTED },
+            );
+            top + 25.
+        } else {
+            let totals = rect(x, top, w, if tight { 84. } else { 108. });
+            self.totals(ui, &p, totals);
+            totals.bottom() + if tight { 3. } else { 7. }
+        };
+        hline(&p, x, separator, w, LINE);
         let list = Rect::from_min_max(
-            pos2(r.left() + 3., y + heading * 2.),
+            pos2(r.left() + 3., separator + 3.),
             pos2(r.right() - 3., r.bottom() - 12.),
         );
         self.list(ui, list, tight, paused);
@@ -527,7 +660,7 @@ impl Byte {
         if response.lost_focus() && ui.input(|i| i.key_pressed(Key::Escape)) {
             self.draft.clear();
         }
-        response.on_hover_text("Try “what happened?”, “CPU 30m”, “container CPU”, “writes” or “energy 1h”. Questions stay on this PC.");
+        response.on_hover_text("Try “which apps are growing?”, “CPU bursts”, “patterns 30m”, an .exe name or a PID. Questions stay on this PC.");
         let send = click(ui, submit, "ask-byte");
         let color = if send.hovered() || !self.draft.is_empty() {
             MINT
@@ -653,12 +786,23 @@ impl Byte {
         if !r.is_positive() {
             return;
         }
-        if self.highlights.is_empty() {
+        let count = if self.show_patterns {
+            self.pattern_rows.len()
+        } else {
+            self.highlights.len()
+        };
+        if count == 0 {
             center(
                 ui.painter(),
                 r.center().x,
                 r.center().y,
-                if self.report.covered < 15.0 {
+                if self.show_patterns {
+                    if self.process_report().covered < 30. {
+                        "Watching app activity…"
+                    } else {
+                        "No strong app patterns yet"
+                    }
+                } else if self.report.covered < 15.0 {
                     "Checking for spikes…"
                 } else {
                     "No unusual activity detected"
@@ -684,19 +828,75 @@ impl Byte {
         }
         let mut picked = None;
         let target = if tight { 45. } else { 54. };
-        let rows = (r.height() / target).round().clamp(1., 4.);
+        let rows = (r.height() / target)
+            .round()
+            .clamp(1., if self.show_patterns { 8. } else { 4. });
         let h = (r.height() / rows).clamp(39., 62.);
-        scroll.show_rows(&mut child, h, self.highlights.len(), |ui, range| {
+        scroll.show_rows(&mut child, h, count, |ui, range| {
             let p = ui.painter();
             let mut y = ui.cursor().min.y;
             for i in range {
-                let f = &self.report.findings[self.highlights[i]];
-                let (topic, change) = key(f);
-                let ask = Conversation::Selected(topic, change);
                 let item = rect(r.left() + 4., y, r.width() - 13., h);
-                let res = click(ui, item, ("event", topic, change));
-                let c = color(topic);
-                if self.talk == ask {
+                let (ask, res, c, title, detail, stamp) = if self.show_patterns {
+                    let f = &self.process_report().findings[self.pattern_rows[i]];
+                    let id = process_key(f);
+                    let (label, value) = patterns::label(f.kind);
+                    let c = match f.kind {
+                        Kind::MemoryGrowth { .. } | Kind::LargeMemory { .. } => BLUE,
+                        Kind::SustainedGpu { .. } => VIOLET,
+                        Kind::HeavyWrites { .. } => GOLD,
+                        Kind::HeavyNetwork { .. } => CYAN,
+                        Kind::CpuBursts { .. } => CORAL,
+                        _ => MINT,
+                    };
+                    let res = click(ui, item, ("process-pattern", id)).on_hover_text(format!(
+                        "{}  ·  PID {}\nAsk Byte about this pattern",
+                        voice::clean_name(&f.name),
+                        f.pid
+                    ));
+                    (
+                        Conversation::Patterns(Query::Patterns, Some(id)),
+                        res,
+                        c,
+                        voice::clean_name(&f.name),
+                        format!("{label}  ·  {}", elapsed(f.observed)),
+                        value,
+                    )
+                } else {
+                    let f = &self.report.findings[self.highlights[i]];
+                    let (topic, change) = key(f);
+                    let (title, detail) = voice::event(f);
+                    let stamp = if change {
+                        "window".into()
+                    } else if paused {
+                        if f.age < 2. {
+                            "at pause".into()
+                        } else {
+                            format!("{} prior", elapsed(f.age as f64))
+                        }
+                    } else if matches!(f.pattern, Pattern::Busy { .. }) && f.age == 0. {
+                        "ongoing".into()
+                    } else {
+                        voice::when(f.age)
+                    };
+                    let res = click(ui, item, ("event", topic, change))
+                        .on_hover_text("Ask Byte about this reading");
+                    (
+                        Conversation::Selected(topic, change),
+                        res,
+                        color(topic),
+                        title,
+                        detail,
+                        stamp,
+                    )
+                };
+                let selected = match (self.talk, ask) {
+                    (Conversation::Patterns(_, Some(a)), Conversation::Patterns(_, Some(b))) => {
+                        a == b
+                    }
+                    _ => self.talk == ask,
+                };
+                if selected {
                     field(p, item, blend(EDGE, c, 0.36), blend(PANEL, c, 0.09));
                 } else if res.hovered() || res.has_focus() {
                     field(p, item, EDGE, RAISED);
@@ -708,24 +908,10 @@ impl Byte {
                 if i != 0 {
                     vline(p, x, y, h * 0.5 - 6., EDGE);
                 }
-                if i + 1 < self.highlights.len() {
+                if i + 1 < count {
                     vline(p, x, mid + 6., h * 0.5 - 6., EDGE);
                 }
                 fill(p, rect(x - 3., mid - 3., 7., 7.), c);
-                let (title, detail) = voice::event(f);
-                let stamp = if change {
-                    "window".into()
-                } else if paused {
-                    if f.age < 2. {
-                        "at pause".into()
-                    } else {
-                        format!("{} prior", elapsed(f.age as f64))
-                    }
-                } else if matches!(f.pattern, Pattern::Busy { .. }) && f.age == 0. {
-                    "ongoing".into()
-                } else {
-                    voice::when(f.age)
-                };
                 let time = right(p, end, mid - offset, stamp, mono(12.0), MUTED);
                 fit(
                     p,
@@ -743,7 +929,7 @@ impl Byte {
                     INK,
                     false,
                 );
-                if res.on_hover_text("Ask Byte about this reading").clicked() {
+                if res.clicked() {
                     picked = Some(ask);
                 }
                 y += h;

@@ -776,7 +776,7 @@ pub(super) fn answer(ask: Ask, r: &Report, snapshot: Option<&containers::Summary
         Ask::Help => {
             return say(
                 1,
-                "Try “What happened?”, “CPU 30m”, “Who was writing?” or “Container RAM”. I use local readings only.",
+                "Try “Which apps are growing?”, “CPU bursts”, “Who was writing?” or “Container RAM”. I use local readings only.",
             );
         }
         Ask::Unrecognized => {

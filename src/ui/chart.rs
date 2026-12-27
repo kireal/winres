@@ -1,6 +1,6 @@
 //! Real samples connected with shape-preserving cubics. No moving average
 //! or smoothed numerical readings. Missing data splits a curve into runs.
-use super::{format, style::*};
+use super::{format, glyph::Glyph, style::*};
 use crate::history::{History, MAX_INTERVAL, Metric, Series, Stats};
 use eframe::egui::{
     epaint::{PathStroke, tessellator::Path},
@@ -628,9 +628,132 @@ fn hover_age(age: f32) -> String {
     }
 }
 
-pub fn graph(ui: &Ui, r: Rect, traces: &[Trace], mirrored: bool, axis: bool) {
-    if r.width() < 8.0 || r.height() < 8.0 || traces.is_empty() {
+/// Keep a visible gap distinct from the pointer leaving the plot.
+#[derive(Clone, Copy)]
+pub(super) enum Inspection {
+    Sample { index: usize, age: f32 },
+    Gap { age: f32 },
+}
+
+impl Inspection {
+    pub(super) fn label(self) -> String {
+        match self {
+            Self::Sample { age, .. } => hover_age(age),
+            Self::Gap { .. } => "No sample".into(),
+        }
+    }
+
+    pub(super) fn value(self, trace: &Trace) -> Option<f32> {
+        // Traces in a panel share timestamps, including empty readings.
+        let Self::Sample { index, age } = self else {
+            return None;
+        };
+        let &(at, value) = trace.data.points.get(index)?;
+        value.filter(|_| age == at)
+    }
+
+    // CPU load and temperature have separate plots over the same samples.
+    // A missing sensor must not erase a real value in the other row.
+    pub(super) fn with_sibling(self, hovered: &Trace, sibling: &Trace) -> Self {
+        if let Self::Gap { age } = self
+            && let Some(index) = Timeline::new(sibling).nearest(age, 0.)
+            && hovered
+                .data
+                .points
+                .get(index)
+                .is_some_and(|p| p.1.is_none())
+        {
+            return Self::Sample {
+                index,
+                age: sibling.data.points[index].0,
+            };
+        }
+        self
+    }
+}
+
+pub(super) fn inspect_pointer(ui: &Ui, area: Rect) -> Option<Pos2> {
+    if !ui.is_visible() || !ui.rect_contains_pointer(area) {
+        return None;
+    }
+    let in_detail = ui.layer_id().order == Order::Foreground;
+    ui.input(|i| {
+        // A press opens a dashboard panel. Within a detail view allow
+        // scrubbing with a held mouse button or a finger.
+        if !in_detail && (i.pointer.any_down() || i.pointer.any_released()) {
+            return None;
+        }
+        i.pointer.hover_pos().filter(|p| area.contains(*p))
+    })
+}
+
+// Geometry depends only on the chart and its series count. The cursor, selected
+// sample, units and age must never resize the card or flip it across the plot.
+fn readout_rect(screen: Rect, plot: Rect, rows: usize) -> Rect {
+    let safe = screen.shrink(6.);
+    let size = vec2(230., 36. + rows as f32 * 22.).min(safe.size().max(Vec2::ZERO));
+    let gap = 9.;
+    let origin = if plot.right() + gap + size.x <= safe.right() {
+        pos2(plot.right() + gap, plot.top())
+    } else if plot.left() - gap - size.x >= safe.left() {
+        pos2(plot.left() - gap - size.x, plot.top())
+    } else if plot.top() - gap - size.y >= safe.top() {
+        pos2(plot.center().x - size.x * 0.5, plot.top() - gap - size.y)
+    } else {
+        pos2(plot.center().x - size.x * 0.5, plot.bottom() + gap)
+    };
+    Rect::from_min_size(origin.round().max(safe.min).min(safe.max - size), size)
+}
+
+pub fn graph(ui: &Ui, plot: Rect, traces: &[Trace], mirrored: bool, axis: bool) {
+    let Some(selected) = draw_graph(ui, plot, traces, mirrored, axis) else {
         return;
+    };
+    let card = readout_rect(ui.ctx().content_rect(), plot, traces.len());
+    // Paint only. No floating window to steal input or request a sizing pass.
+    // Dashboard cards stay behind a detail dialog even on its opening frame.
+    let layer = LayerId::new(Order::Middle, ui.scope_id().with("chart-readout"));
+    let mut p = ui.ctx().layer_painter(layer);
+    p.set_opacity(ui.opacity());
+    let x = card.left() + 12.;
+    panel(&p, card, READOUT_EDGE, RAISED);
+    Glyph::Time.paint(&p, pos2(x + 6., card.top() + 15.), 13., MUTED);
+    left(
+        &p,
+        x + 21.,
+        card.top() + 15.,
+        selected.label(),
+        mono(12.),
+        INK,
+    );
+    hline(&p, x, card.top() + 28., card.width() - 24., EDGE);
+    for (i, trace) in traces.iter().enumerate() {
+        let value = selected.value(trace);
+        let y = card.top() + 41. + i as f32 * 22.;
+        fill(&p, rect(x, y - 3., 6., 6.), trace.color);
+        let label = left(&p, x + 13., y, trace.name, sans(13.), BRIGHT);
+        let start = label.right() + 6.;
+        let r = rect(start, y - 11., card.right() - 12. - start, 22.);
+        fit(
+            &p,
+            r,
+            &format::metric(trace.metric, value),
+            mono(13.),
+            if value.is_some() { trace.color } else { MUTED },
+            true,
+        );
+    }
+}
+
+pub(super) fn draw_graph(
+    ui: &Ui,
+    r: Rect,
+    traces: &[Trace],
+    mirrored: bool,
+    axis: bool,
+) -> Option<Inspection> {
+    if r.width() < 8.0 || r.height() < 8.0 || traces.is_empty() {
+        return None;
     }
     let p = ui.painter().with_clip_rect(r);
     let top = scale_max(traces);
@@ -679,7 +802,7 @@ pub fn graph(ui: &Ui, r: Rect, traces: &[Trace], mirrored: bool, axis: bool) {
     } else {
         0.0
     };
-    let inspect = ui.rect_contains_pointer(g);
+    let cursor = inspect_pointer(ui, g);
     let mut plots = Vec::new();
     for (i, t) in traces.iter().enumerate() {
         let plot = draw_trace(
@@ -691,7 +814,7 @@ pub fn graph(ui: &Ui, r: Rect, traces: &[Trace], mirrored: bool, axis: bool) {
             mirrored && i == 1,
             mirrored || i == 0,
         );
-        if inspect {
+        if cursor.is_some() {
             plots.push(plot);
         }
     }
@@ -704,7 +827,7 @@ pub fn graph(ui: &Ui, r: Rect, traces: &[Trace], mirrored: bool, axis: bool) {
             sans(12.5),
             MUTED,
         );
-        return;
+        return None;
     }
     {
         let label = match traces[0].metric {
@@ -741,28 +864,23 @@ pub fn graph(ui: &Ui, r: Rect, traces: &[Trace], mirrored: bool, axis: bool) {
             }
         }
     }
-    if !inspect {
-        return;
-    }
-    let Some(cursor) = ui.ctx().pointer_hover_pos() else {
-        return;
-    };
-    let Some((index, actual_age, pt)) = plots
+    let cursor = cursor?;
+    let hit = plots
         .iter()
         .zip(traces)
         .filter_map(|(plot, t)| {
             let (i, pt) = plot.hit(t, cursor)?;
             Some((i, t.data.points[i].0, pt))
         })
-        .min_by(|a, b| a.2.distance_sq(cursor).total_cmp(&b.2.distance_sq(cursor)))
-    else {
-        return;
+        .min_by(|a, b| a.2.distance_sq(cursor).total_cmp(&b.2.distance_sq(cursor)));
+    let Some((index, age, pt)) = hit else {
+        let age = age_at(g, cursor.x, Timeline::new(&traces[0]).seconds);
+        return Some(Inspection::Gap { age });
     };
+    let selected = Inspection::Sample { index, age };
     vline(&p, pt.x, g.top(), g.height(), INK);
-    let mut values = Vec::with_capacity(traces.len());
     for (plot, t) in plots.iter().zip(traces) {
-        let value = t.data.points.get(index).and_then(|p| p.1);
-        if let Some(v) = value {
+        if let Some(v) = selected.value(t) {
             // Mixed GPU charts put load at the interval midpoint and memory
             // at the actual sample timestamp. Mark each on its own curve.
             let pt = plot.position(&Timeline::new(t), index, v);
@@ -771,29 +889,8 @@ pub fn graph(ui: &Ui, r: Rect, traces: &[Trace], mirrored: bool, axis: bool) {
                 fill(&p, rect(pt.x - 2.0, pt.y - 2.0, 5.0, 5.0), t.color);
             }
         }
-        values.push((t.name, t.color, format::metric(t.metric, value)));
     }
-    Tooltip::always_open(
-        ui.ctx().clone(),
-        ui.layer_id(),
-        ui.scope_id().with(("plot", traces[0].metric)),
-        g,
-    )
-    .at_pointer()
-    .show(|ui| {
-        ui.label(
-            RichText::new(hover_age(actual_age))
-                .font(sans(12.5))
-                .color(MUTED),
-        );
-        for (name, c, value) in values {
-            ui.label(
-                RichText::new(format!("{name}   {value}"))
-                    .font(mono(13.0))
-                    .color(c),
-            );
-        }
-    });
+    Some(selected)
 }
 
 #[cfg(test)]
@@ -819,6 +916,27 @@ mod tests {
                 ..Default::default()
             }),
         }
+    }
+
+    #[test]
+    fn split_readout_preserves_load_during_a_temperature_gap() {
+        let trace = |metric, middle| {
+            test_trace(
+                metric,
+                vec![(2., Some(40.)), (1., middle), (0., Some(42.))],
+                5.,
+                5.,
+                1.,
+            )
+        };
+        let temp = trace(Metric::CpuTemp, None);
+        let load = trace(Metric::Cpu, Some(65.));
+        let gap = Inspection::Gap { age: 1.1 };
+        let sample = gap.with_sibling(&temp, &load);
+        assert_eq!(sample.value(&load), Some(65.));
+        assert_eq!(sample.value(&temp), None);
+        assert_eq!(sample.label(), "1.0 s ago");
+        assert_eq!(gap.with_sibling(&temp, &temp).label(), "No sample");
     }
 
     #[test]

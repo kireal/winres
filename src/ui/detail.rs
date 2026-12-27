@@ -1,4 +1,4 @@
-use super::chart::graph;
+use super::chart::draw_graph;
 use super::dashboard::core_grid;
 use super::format as fmt;
 use super::table::{cell_text, column_color};
@@ -62,7 +62,10 @@ impl App {
                 .show(ctx, |ui| {
                     let (r, _) =
                         ui.allocate_exact_size(vec2(340.0, dims.y.min(835.)), Sense::hover());
-                    if self.byte.draw(ui, r, self.motion, self.schedule.paused) {
+                    if self
+                        .byte
+                        .draw(ui, r, self.motion && !self.private, self.schedule.paused)
+                    {
                         ui.close();
                     }
                 });
@@ -491,6 +494,13 @@ impl App {
             "Network combines send and receive. Windows may charge kernel traffic to System."
         };
         left(p, x, y + 277.0, network, sans(13.0), MUTED);
+        if row.count == 1
+            && let Some(note) = self.byte.process_note(row.pid, row.started)
+        {
+            Glyph::Talk.paint(p, pos2(x + 8., y + 303.), 16., VIOLET);
+            left(p, x + 23., y + 303., "Byte", sans(13.), VIOLET);
+            left(p, x + 62., y + 303., note, mono(12.5), INK);
+        }
         hline(p, x, r.bottom() - 50.0, r.width(), LINE);
         let b = rect(r.right() - 154.0, r.bottom() - 35.0, 154.0, 34.0);
         let search = action(ui, b, "Filter by name", Glyph::Search);
@@ -575,11 +585,16 @@ impl Dashboard<'_> {
             .map(|g| (g.luid, g.physical_index))
             .unwrap_or_default();
         let rail = self.data.power_reading().0;
+        let mut temperature_source = None;
         let lines = match kind {
-            Instrument::Cpu => vec![
-                self.trace("CPU load", Metric::Cpu, MINT),
-                self.trace("CPU temperature", Metric::CpuTemp, GOLD),
-            ],
+            Instrument::Cpu => {
+                let mut lines = vec![self.trace("CPU load", Metric::Cpu, MINT)];
+                temperature_source = self.history.recent_temperature_source();
+                if temperature_source.is_some() {
+                    lines.push(self.trace("CPU temperature", Metric::CpuTemp, GOLD));
+                }
+                lines
+            }
             Instrument::Gpu => vec![
                 self.trace("GPU load", Metric::Gpu(selected), VIOLET),
                 self.trace("VRAM", Metric::Vram(selected), BLUE),
@@ -617,24 +632,26 @@ impl Dashboard<'_> {
             })
         .round();
         let plot = r.with_max_y(r.top() + plot_h);
-        if kind == Instrument::Cpu {
-            // Percent and degrees have independent scales. Keep the full
-            // width for load until there is a real temperature to inspect.
-            if lines[1].stats().count > 0 {
-                let split = plot.center().x.round();
-                graph(ui, plot.with_max_x(split - 6.), &lines[..1], false, true);
-                graph(ui, plot.with_min_x(split + 6.), &lines[1..], false, true);
-            } else {
-                graph(ui, plot, &lines[..1], false, true);
-            }
+        let selected = if temperature_source.is_some() {
+            // Percent and degrees have independent scales.
+            let split = plot.center().x.round();
+            let load = draw_graph(ui, plot.with_max_x(split - 6.), &lines[..1], false, true);
+            let temp = draw_graph(ui, plot.with_min_x(split + 6.), &lines[1..], false, true);
+            load.map(|v| v.with_sibling(&lines[0], &lines[1]))
+                .or_else(|| temp.map(|v| v.with_sibling(&lines[1], &lines[0])))
         } else {
-            graph(ui, plot, &lines, mirrored, true);
-        }
+            draw_graph(ui, plot, &lines, mirrored, true)
+        };
         let mut y = r.top() + plot_h + 22.0;
         let painter = ui.painter().clone();
         let p = &painter;
         let x = r.left();
-        let col = |i: usize| r.right() - 10.0 - (3 - i) as f32 * r.width() * 0.195;
+        // Reserve the same space with and without a selection. The cursor
+        // readings sit next to Current so neither the plot nor controls move.
+        let pitch = r.width() * 0.157;
+        let col = |i: usize| r.right() - 10.0 - (3 - i) as f32 * pitch;
+        let hover_x = col(0) - pitch;
+        let header_y = y;
         left(p, x, y, "Sensor", sans(13.0), MUTED);
         for (i, name) in ["Current", "Minimum", "Average", "Peak"]
             .into_iter()
@@ -666,11 +683,34 @@ impl Dashboard<'_> {
             }
             y += 32.0;
         }
+        if let Some(sample) = selected {
+            let slot = rect(
+                hover_x - pitch + 5.,
+                header_y - 13.,
+                pitch + 3.,
+                y - header_y + 14.,
+            );
+            field(p, slot, READOUT_EDGE, rgb(0x17283e));
+            Glyph::Time.paint(p, pos2(slot.left() + 14., header_y), 13., MUTED);
+            right(p, hover_x, header_y, sample.label(), mono(12.), BRIGHT);
+            for (i, t) in lines.iter().enumerate() {
+                let value = sample.value(t);
+                let line_y = header_y + 31. + i as f32 * 32.;
+                fit(
+                    p,
+                    rect(slot.left() + 6., line_y - 11., pitch - 11., 22.),
+                    &fmt::metric(t.metric, value),
+                    mono(13.5),
+                    if value.is_some() { t.color } else { MUTED },
+                    true,
+                );
+            }
+        }
         y += 11.0;
         hline(p, x, y, r.width(), EDGE);
         let lower = r.with_min_y(y + 9.0);
         match kind {
-            Instrument::Cpu => self.processor_info(ui, lower),
+            Instrument::Cpu => self.processor_info(ui, lower, temperature_source),
             Instrument::Power => self.power_info(ui, lower),
             Instrument::Gpu => self.gpu_info(ui, lower),
             Instrument::Memory => self.memory_info(ui, lower),
@@ -678,7 +718,7 @@ impl Dashboard<'_> {
         }
     }
 
-    fn processor_info(&self, ui: &mut Ui, r: Rect) {
+    fn processor_info(&self, ui: &mut Ui, r: Rect, temperature_source: Option<&str>) {
         let painter = ui.painter().clone();
         let p = &painter;
         let h = &self.data.host;
@@ -697,33 +737,49 @@ impl Dashboard<'_> {
             BRIGHT,
             false,
         );
-        let power = &self.data.power;
-        let (message, color) = match (power.cpu_temp_c, power.temp_source) {
-            (Some(_), Some(source)) => (format!("Temperature sensor   ·   {source}"), GOLD),
-            (Some(_), None) => ("CPU temperature   ·   Sensor active".into(), GOLD),
-            (None, _) if matches!(power.sharing, Sharing::Denied | Sharing::Waiting) => (power.sharing.hint().into(), GOLD),
-            (None, _) if power.sharing == Sharing::Connected => (
-                "HWiNFO is connected. No CPU package or die temperature is being shared.".into(), MUTED),
-            _ => ("No CPU temperature. In HWiNFO, right-click the tray icon → Settings → Shared Memory Support.".into(), MUTED),
+        let core_r = if let Some(source) = temperature_source {
+            fit(
+                p,
+                rect(r.left(), y + 9., r.width(), 22.),
+                &format!("Temperature sensor   ·   {source}"),
+                sans(13.),
+                GOLD,
+                false,
+            );
+            r.with_min_y(y + 45.)
+        } else {
+            r.with_min_y(y + 20.)
         };
-        fit(
-            p,
-            rect(r.left(), y + 9., r.width(), 22.),
-            &message,
-            sans(13.),
-            color,
-            false,
-        );
-        let core_r = r.with_min_y(y + 45.0);
         if h.cpu_valid {
             let cols = if h.cores.len() > 8 { 4 } else { 2 };
             let count = h.cores.len().div_ceil(cols).max(1);
             let height = (count as f32 * 20.0)
                 .max(core_r.height())
                 .min(count as f32 * 45.0);
+            let mut hovered = None;
             scroll(ui, core_r, height, |ui, inner| {
-                core_grid(ui, inner, &h.cores, cols, self.previous_cores, self.tween)
+                hovered = core_grid(ui, inner, &h.cores, cols, self.previous_cores, self.tween);
             });
+            if let Some(i) = hovered {
+                let slot = rect(r.center().x - 91., y - 12., 182., 24.);
+                field(p, slot, READOUT_EDGE, rgb(0x17283e));
+                left(
+                    p,
+                    slot.left() + 9.,
+                    y,
+                    format!("Logical CPU {i}"),
+                    sans(13.),
+                    BRIGHT,
+                );
+                right(
+                    p,
+                    slot.right() - 9.,
+                    y,
+                    fmt::percent(Some(h.cores[i])),
+                    mono(13.),
+                    MINT,
+                );
+            }
         } else {
             center(
                 p,

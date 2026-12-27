@@ -4,10 +4,12 @@
 
 Open **WinRes.exe** directly or extract the portable ZIP first. It runs as a standard user. The app embeds its fonts, artwork and icon. It uses the graphics driver’s OpenGL support for drawing. No service, account or AI runtime is needed.
 
-- **Click any panel** to expand it. Choose **30s**, **1m**, **5m**, **15m**, **30m** or **1h** in the panel header. Hover over a line to inspect the reading at that time. Use the GPU panel to select a device when several are present.
+- **Hover over a graph** to inspect a sample. A fixed readout beside the graph shows the time and values. The marker follows the selected sample. **No sample** indicates a gap in the history.
+- **Hover over the strip above Power** to check a logical CPU thread. Click the CPU panel or press `1` for the full grid. The CPU and Power graphs use the full width of their panels.
+- **Click any panel** to expand it. Choose **30s**, **1m**, **5m**, **15m**, **30m** or **1h** in the panel header. Hover to compare the selected sample with **Current** in the table below. Use the GPU panel to select a device when several are present.
 - **Click a process** for its parent, age, thread count, power estimates and resource breakdown. Click a heading to sort, then click again to reverse. Unavailable readings sort last.
 - **Press C** or click **Containers** to switch between the process table and [running Docker containers](#containers).
-- **Press B** to show or hide Byte. A narrow window or full process list opens Byte in a floating panel. In the side panel, click the character or speech bubble to cycle through updates.
+- **Press B** to show or hide Byte. A narrow window or full process list opens Byte in a floating panel. Move the pointer across WinRes and watch Byte’s eyes and the little ship. Try the mug, plant, keyboard and monitors. Click Byte for a wave. A selected answer stays on screen. Click the speech bubble to resume automatic observations or skip to the next one.
 - **Press F1** to adjust sampling and motion. The default interval is one second. Choose 0.5, 1, 2 or 5 seconds. For fewer redraws choose a longer interval and switch off **Smooth updates**. Disabling **GPU hardware sensors** avoids optional driver queries that may wake a discrete GPU.
 
 ## Check your download
@@ -22,15 +24,32 @@ Compare the full hash to the line for `WinRes.exe`, ignoring letter case. For th
 
 ## Ask Byte
 
-Try **What happened in the last 30 minutes?**, **Who was writing to disk?**, **RAM change**, **GPU memory**, **Energy 1h**, **GPU temperature** or **CPU 15m**. Click **Recap**, **Spikes**, **Top apps**, a highlighted event or a summary reading for more detail. Type `help` for examples.
+Try **What happened in the last 30 minutes?**, **Who was writing to disk?**, **RAM change**, **GPU memory**, **Energy 1h**, **GPU temperature** or **CPU 15m**. Click **Recap**, **I/O bursts**, **Top apps**, a highlighted event or a summary reading for more detail. Type `help` for examples.
 
 Byte recognizes short questions with local rules. It reports observed peaks, busy periods, changes in load and RAM, transfer volumes and watt-hours. **Top apps** shows how long each leading executable topped the individual CPU or GPU readings. That duration differs from cumulative CPU time. A recap favors sustained activity over a brief recent change. Ask for “CPU peak” to see the highest reading instead. Several programs can be active at a peak. When Byte names a disk reader or writer, the byte count covers only the intervals when that process led. Temperature questions use the highest readings available in the window.
 
-History starts when WinRes opens. Byte shows the time actually observed in the selected window. Averages, traffic and energy are weighted by elapsed time. Pauses and long gaps do not count. An asterisk indicates incomplete coverage for that reading. Byte uses the most recently observed main GPU and keeps energy readings from different meters separate. Byte keeps measurements and leading process names in memory for up to one hour and discards them on exit. Questions stay on this PC.
+History starts when WinRes opens. Byte shows the time actually observed in the selected window. Averages, traffic and energy are weighted by elapsed time. Pauses and long gaps do not count. An asterisk indicates incomplete coverage for that reading. Byte uses the most recently observed main GPU and keeps energy readings from different meters separate. Host measurements, leading app names and summaries for running processes stay in memory for up to one hour. Closing WinRes clears this history. Questions stay on this PC.
+
+### App patterns
+
+Open **App Patterns** in Byte and choose **15 min**, **30 min** or **1 hour**. Each row shows one process, the measured change or load and the time observed. Click a row for Byte’s explanation, including its PID. Click the tab again for another finding. **Highlights** returns to the whole PC. Individual process details also show a finding when available.
+
+| Ask Byte | What to look for |
+| --- | --- |
+| `Which apps are growing?` | A steady rise in CPU or RAM use across at least three minutes |
+| `CPU bursts 30m` | Repeated CPU spikes separated by quiet periods |
+| `Who is using a lot of RAM?` | A large recent working set |
+| `Sustained GPU load` | A busy GPU engine over at least a minute |
+| `Heavy disk writes` or `Bandwidth hogs` | Measured writes or combined network traffic |
+| `CPU for example.exe` or `PID 1234` | Findings for a specific executable or instance, including those outside the short list |
+
+Repeat a question to cycle through matching findings. Byte keeps a selected finding attached to that process even when the list reorders. If several processes share a name, use the PID from the table. Growing RAM use can reflect a cache or a larger workload. It does not prove a memory leak.
+
+Byte checks about every ten seconds. Some findings can appear after 15–30 seconds. Sustained activity and bursts need at least a minute. After a pause, Byte starts a fresh trend. The overview shows up to twelve findings across different apps and metrics. **Partial list** means the 2,048-process tracking limit was reached during the selected window. [See the detection rules](Sources.md#app-patterns).
 
 ## CPU temperature and system power
 
-Press `1` to see CPU load and temperature. With a sensor, the gold graph uses degrees Celsius and the table shows current, minimum, average and peak temperature. A dash means WinRes has no fresh reading. A motherboard, GPU, chipset or unnamed thermal zone cannot stand in for a CPU die sensor.
+Press `1` to see CPU load and per-core usage. The load graph fills the panel until a CPU sensor reports a temperature. WinRes then adds a gold graph in degrees Celsius and a row of statistics. If a sensor misses one reading, the graph stays in place and **Current** shows a dash. A second miss hides the temperature graph. WinRes never substitutes a motherboard, GPU, chipset or unnamed thermal zone for a CPU die sensor.
 
 ![Illustrative CPU detail panel showing separate load and temperature graphs](CPU.png)
 

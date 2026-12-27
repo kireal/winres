@@ -50,6 +50,25 @@ The journal is bounded by time and count. It stores compact readings and the lea
 - **Top apps** adds up the intervals in which an individual process ranked first in CPU or main GPU use. The executable name with the longest lead wins each category. For a sustained event, Byte calculates a separate leader over that event alone. Disk attribution sums bytes recorded while each executable led the read or write counter. This is a lower bound on its activity.
 - Energy is a numerical estimate from watts multiplied by observed seconds and divided by 3,600. Byte excludes gaps longer than 7.5 seconds and resumption baselines. It selects one meter for the window, preferring the broadest scope with at least half the coverage of the best-observed meter. It never adds energy from incompatible meters. GPU statistics and temperature peaks follow the most recently observed main adapter.
 
+### App patterns
+
+The [process tracker](../src/patterns.rs) keys each running instance by PID and creation time. It integrates readings into 30-second intervals in memory, using at most an hour of history per process. About every ten seconds the sampler ranks findings for 15, 30 and 60 minutes. It excludes the oldest interval if that interval straddles the cutoff. The duration shown with a finding reflects the data used to calculate it.
+
+| Finding | Minimum evidence |
+| --- | --- |
+| RAM growth | A rise of at least 96 MiB and either 10% of the initial average or 256 MiB |
+| CPU growth | A rise of at least 3 percentage points and either 30% of the initial average or 8 points, ending at 4% or higher |
+| Sustained CPU | At least 60 seconds, averaging 5% or more of the PC’s capacity and above 3% for at least three quarters of the time |
+| Sustained GPU | At least 60 measured seconds and 80% coverage, averaging at least 25% on the busiest engine and reaching 15% for at least three quarters of measured time |
+| CPU bursts | At least three rises to 12% or higher in a minute or more of observation. Each needs a quiet period of at least four seconds at 3% or less. Sustained activity takes priority. |
+| Large working set | At least 30 seconds in the last minute, averaging at least 512 MiB and either 6% of physical RAM or 2 GiB |
+| Disk writes | At least 512 MiB in total and 1 MiB/s on average over at least 15 measured seconds. Generic I/O is excluded. |
+| Network traffic | At least 256 MiB sent and received combined and 256 KiB/s on average over at least 15 measured seconds |
+
+Growth requires at least three minutes of continuous readings. Byte compares the first and final thirds and requires the middle average to be 20–80% of the way between them. The most recent average must retain at least 60% of the rise. A pause, missing process sample or gap longer than 7.5 seconds breaks a trend. Transfer totals keep bytes actually observed on either side of a gap.
+
+The tracker follows up to 2,048 processes, prioritizing existing instances when a snapshot is larger. Byte flags affected windows. The [overview](../src/ui/byte/patterns.rs) limits repetition of the same app or type of finding. Direct questions and the process panel use all qualifying results. Exited processes drop out of the tracker. The separate host journal can still identify a past leader. Private snapshots omit app patterns.
+
 ## Rendering and verification
 
 The native window uses eframe with the glow OpenGL renderer. Rust prepares chart geometry, UI and text on the CPU. The graphics driver paints the resulting meshes. The sampler runs independently of frame rate. Windows GPU counters, optional GPU hardware sensors and power meters run on separate workers. They share a deadline of 900 ms at startup and 180 ms on later samples. The counter snapshot survives optional sensor timeouts. Late replies are discarded, and each worker accepts at most one request at a time. The UI takes the latest snapshot while retaining history. The process list renders only visible rows. Chart movement is limited to a short transition after a reading. Dense curves retain local high and low values. Hover inspection uses the same time axis as the drawn curve.
@@ -70,9 +89,17 @@ cargo test --release --locked ui::tests::measure_live_monitor -- --ignored --noc
 
 On Windows builds that expose the recognized 64-bit process layout, run `cargo test --locked live_process_extension_reports_disk_and_network -- --ignored` to check support for separate disk and network counters.
 
-The regular tests cover device identity, resets, grouping, filters, sampling gaps, helper timeouts, simulated HWiNFO data, display scaling, chart geometry, keyboard navigation and a synthetic hour of activity.
+To measure the tracker alone, run `cargo test --release --locked patterns::tests::measure_hour_at_half_second_cadence -- --ignored --nocapture`.
+
+The regular tests cover device identity, resets, grouping, filters, sampling gaps, helper timeouts, simulated HWiNFO data, display scaling, chart geometry, keyboard navigation, process trends, PID reuse and a synthetic hour of activity.
 
 ### Local performance measurements
+
+On a Ryzen 9 9950X3D running Windows 11, a v0.3.0 run with Byte and smooth updates enabled took 0.4062 CPU seconds over 20.02 seconds for the live collectors and headless dashboard together. This is 0.063% of the machine’s 32 logical processors combined. The test prepared 161 frames and ended with 424 processes. The one-hour synthetic chart test measured 0.88 ms median frame preparation at 1760 × 930 and 2.32 ms at 3840 × 2160. These timings exclude native window presentation and OpenGL driver work.
+
+In isolation, the app tracker took about 13 microseconds per sample for 512 simulated processes sampled twice a second for an hour. Its interval buffers allocated 4.5 MiB. Ranking all three time windows together took an average of 0.74 ms over 32 repetitions. These figures cover just the tracker and exclude other app memory and data collection.
+
+#### Earlier measurements
 
 On the development PC, a Ryzen 9 9950X3D with 32 logical processors running Windows 11, the following were the median frame preparation times across five runs. Each run used 12 warm-up frames followed by 100 measured frames per configuration, with transitions enabled. These timings measure elapsed time on the CPU side. The machine was also running unrelated workloads. They are useful for sizing the work involved in a redraw, and should not be interpreted as native frame rates.
 

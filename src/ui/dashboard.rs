@@ -1,5 +1,5 @@
 use super::{
-    chart::{Trace, graph},
+    chart::{Trace, graph, inspect_pointer},
     format as fmt,
     glyph::Glyph,
     style::*,
@@ -111,7 +111,7 @@ impl Dashboard<'_> {
         }
     }
 
-    /// The first row reserves extra width for btop-style logical CPU meters.
+    /// Keep CPU and power aligned across the two rows.
     pub fn show(&self, ui: &Ui, r: Rect, top_height: f32, gap: f32) -> Option<Instrument> {
         let width = r.width() - 2.0 * gap;
         let cpu = (width * 0.4375).round();
@@ -246,117 +246,106 @@ impl Dashboard<'_> {
     fn cpu(&self, ui: &Ui, r: Rect) {
         let data = &self.data.host;
         let p = ui.painter();
-        let compact = r.width() < 530.0;
-        let split = (r.width() * if compact { 0.42 } else { 0.415 }).round() + r.left();
-        let x = r.left();
-        let usage = data.cpu_valid.then_some(data.cpu_pct);
-        let h = r.height();
-        let mid = r.top() + if h < 160.0 { 17.0 } else { 23.0 };
-        let num = reading(
+        let compact = r.height() < 160.;
+        let mid = r.top() + if compact { 17. } else { 23. };
+        let end = reading(
             p,
-            x,
+            r.left(),
             mid,
-            usage,
+            data.cpu_valid.then_some(data.cpu_pct),
             "%",
             MINT,
-            if h < 160.0 { 36.0 } else { 46.0 },
+            if compact { 36. } else { 46. },
         );
-        if split - num > 66.0 {
-            right(
+        // Keep the identity and clock in place when 9.9% becomes 100.0%
+        // or the temperature gains a digit.
+        let mut edge = r.right();
+        if let Some(temp) = self.data.power.cpu_temp_c {
+            right(p, edge, mid + 1., fmt::temp(Some(temp)), mono(13.), GOLD);
+            edge -= 55.;
+        }
+        if data.freq_mhz > 0 {
+            right(p, edge, mid + 1., fmt::clock(data.freq_mhz), mono(13.), INK);
+            edge -= 82.;
+        }
+        let count = data.cores.len();
+        if count > 0 {
+            let max_reading = if compact { 90. } else { 115. };
+            let label = if edge - r.left() - max_reading > 185. {
+                format!("{} cores  /  {} threads", data.physical_cores, count)
+            } else {
+                format!("{}C / {}T", data.physical_cores, count)
+            };
+            fit(
                 p,
-                split - 10.0,
-                mid + 2.0,
-                fmt::clock(data.freq_mhz),
-                mono(if compact { 12.0 } else { 13.5 }),
+                rect(end + 8., mid - 10., edge - end - 8., 22.),
+                &label,
+                sans(13.5),
                 INK,
+                true,
             );
         }
+        // Match the two neighbouring plots. The strip below is a snapshot
+        // of the logical processors, separate from the CPU history.
         let trace = self.trace("CPU", Metric::Cpu, MINT);
         let stats = trace.stats();
-        let summary = h >= 160.0;
-        let graph_top = mid + if h < 160.0 { 20.0 } else { 26.0 };
-        let bottom = r.bottom() - if summary { 48.0 } else { 39.0 };
-        graph(
-            ui,
-            rect(x, graph_top, split - 10.0 - x, bottom - graph_top),
-            &[trace],
-            false,
-            summary,
-        );
+        let graph_top = mid + if compact { 20. } else { 26. };
+        let footer = r.bottom() - if compact { 23. } else { 32. };
+        let plot = r.with_min_y(graph_top).with_max_y(footer - 16.);
+        graph(ui, plot, &[trace], false, !compact);
+
+        let y = footer - 3.;
         if stats.count > 0 {
-            let y = r.bottom() - if summary { 32.0 } else { 23.0 };
-            let font = mono(if compact { 11.0 } else { 12.5 });
-            left(p, x, y, format!("Avg {:.1}%", stats.avg), font.clone(), INK);
+            let font = mono(if compact { 11.5 } else { 12.5 });
             right(
                 p,
-                split - 10.0,
+                r.right(),
                 y,
                 format!("Peak {:.1}%", stats.max),
+                font.clone(),
+                INK,
+            );
+            right(
+                p,
+                r.right() - 99.,
+                y,
+                format!("Avg {:.1}%", stats.avg),
                 font,
                 INK,
             );
         }
-        let height = if summary { 13.0 } else { 8.0 };
-        segmented(
-            p,
-            rect(x, r.bottom() - height, split - x - 10.0, height),
-            self.meter(Metric::Cpu, usage),
-            MINT,
-            8.0,
-        );
-        vline(p, split + 5.0, r.top() + 5.0, r.height() - 7.0, LINE);
-        let meters = r.with_min_x(split + if compact { 14.0 } else { 21.0 });
-        let count = data.cores.len();
-        let row_y = mid + 1.0;
-        // Reserve the temperature slot even before a provider is available.
-        // A narrower CPU panel can abbreviate the core count instead.
-        let temperature = self.data.power.cpu_temp_c;
-        let value = right(
-            p,
-            meters.right(),
-            row_y,
-            temperature.map_or_else(|| "—°C".into(), |v| fmt::temp(Some(v))),
-            mono(13.0),
-            if temperature.is_some() { GOLD } else { MUTED },
-        );
-        let room = value.left() - meters.left() - 8.;
-        let label = if room > 173.0 {
-            format!("{} cores  /  {} threads", data.physical_cores, count)
-        } else {
-            format!("{}C / {}T", data.physical_cores, count)
-        };
-        fit(
-            p,
-            rect(meters.left(), row_y - 10., room, 20.),
-            &label,
-            sans(13.5),
-            INK,
-            false,
-        );
-        let area = meters.with_min_y(graph_top - 4.0);
-        if !data.cpu_valid {
-            center(
+        if !data.cpu_valid || count == 0 {
+            left(
                 p,
-                area.center().x,
-                area.center().y,
-                "Reading CPU counters",
-                sans(13.0),
+                r.left(),
+                y,
+                "Waiting for CPU counters",
+                sans(12.5),
                 MUTED,
             );
             return;
         }
-        let rows = (area.height() / 13.0).floor().max(1.0) as usize;
-        let limit = (area.width() / 40.0).floor().max(1.0) as usize;
-        let cols = if count == 32 && limit >= 4 && area.height() >= 88.0 {
-            4
+        let area = r.with_min_y(y + 10.).with_max_y(r.bottom() + 3.);
+        let hovered = thread_meters(ui, area, &data.cores, self.previous_cores, self.tween);
+        if let Some(i) = hovered {
+            left(
+                p,
+                r.left(),
+                y,
+                format!("Logical CPU {i:02}"),
+                mono(12.),
+                BRIGHT,
+            );
+            right(
+                p,
+                r.left() + 163.,
+                y,
+                fmt::percent(Some(data.cores[i])),
+                mono(12.5),
+                core_color(data.cores[i]),
+            );
         } else {
-            count.div_ceil(rows).clamp(1, limit)
-        };
-        let rows = count.div_ceil(cols).max(1);
-        if (area.height() / rows as f32) < 11.0 {
-            core_heatmap(ui, area, &data.cores);
-        } else {
-            core_grid(ui, area, &data.cores, cols, self.previous_cores, self.tween);
+            left(p, r.left(), y, "Load per thread", sans(13.), INK);
         }
     }
 
@@ -712,8 +701,17 @@ pub fn reading(
     .right()
 }
 
-pub fn core_grid(ui: &Ui, area: Rect, cores: &[f32], cols: usize, previous: &[f32], tween: f32) {
+pub fn core_grid(
+    ui: &Ui,
+    area: Rect,
+    cores: &[f32],
+    cols: usize,
+    previous: &[f32],
+    tween: f32,
+) -> Option<usize> {
     let p = ui.painter().with_clip_rect(area);
+    let cursor = inspect_pointer(ui, area);
+    let mut hovered = None;
     let rows = cores.len().div_ceil(cols).max(1);
     let row_h = area.height() / rows as f32;
     let spacing = if area.width() / cols as f32 > 71.0 {
@@ -776,9 +774,11 @@ pub fn core_grid(ui: &Ui, area: Rect, cores: &[f32], cols: usize, previous: &[f3
                 blend(LINE, color, (level / 100.0).sqrt()),
             );
         }
-        let cell = rect(x, y - row_h / 2.0, w, row_h);
-        core_tip(ui, cell, i, pct);
+        if cursor.is_some_and(|pos| rect(x, y - row_h / 2., w, row_h).contains(pos)) {
+            hovered = Some(i);
+        }
     }
+    hovered
 }
 fn core_color(load: f32) -> Color32 {
     if load >= 90.0 {
@@ -789,42 +789,81 @@ fn core_color(load: f32) -> Color32 {
         MINT
     }
 }
-fn core_heatmap(ui: &Ui, area: Rect, cores: &[f32]) {
-    let cols = ((area.width() / area.height() * cores.len() as f32)
-        .sqrt()
-        .ceil() as usize)
-        .max(1);
-    let rows = cores.len().div_ceil(cols).max(1);
-    let w = area.width() / cols as f32;
-    let h = area.height() / rows as f32;
+
+/// One vertical meter per logical CPU. Wrap dense machines into extra
+/// rows and keep the whole cell (including its gutters) easy to hit.
+fn thread_meters(
+    ui: &Ui,
+    area: Rect,
+    cores: &[f32],
+    previous: &[f32],
+    tween: f32,
+) -> Option<usize> {
+    let p = ui.painter();
+    let per_row = (area.width() / 5.).floor().max(1.) as usize;
+    let max_rows = (area.height() / 3.).floor().max(1.) as usize;
+    let rows = cores.len().div_ceil(per_row).clamp(1, max_rows);
+    let cols = cores.len().div_ceil(rows).max(1);
+    let pitch = area.width() / cols as f32;
+    let row_h = area.height() / rows as f32;
+    let hovered = inspect_pointer(ui, area).and_then(|pos| {
+        let col = (((pos.x - area.left()) / pitch) as usize).min(cols - 1);
+        let row = (((pos.y - area.top()) / row_h) as usize).min(rows - 1);
+        let i = row * cols + col;
+        (i < cores.len()).then_some(i)
+    });
+    let height = if rows > 1 { row_h - 1. } else { row_h };
+    let steps = (height / 4.).round().max(1.) as usize;
+    let ppp = p.pixels_per_point();
+    let snap = |v: f32| (v * ppp).round() / ppp;
+    // A little extra spacing every eight meters helps count across.
+    let inset = |boundary: usize| {
+        if boundary == 0 || boundary == cols || pitch * ppp < 2. {
+            0.
+        } else if pitch >= 9. && boundary.is_multiple_of(8) {
+            2.5
+        } else if pitch >= 8. {
+            1.
+        } else {
+            0.5 / ppp
+        }
+    };
+    let mut mesh = Mesh::default();
+    mesh.reserve_vertices((cores.len() * steps + 1) * 4);
+    mesh.reserve_triangles((cores.len() * steps + 1) * 2);
     for (i, &value) in cores.iter().enumerate() {
-        let r = rect(
-            area.left() + w * (i % cols) as f32,
-            area.top() + h * (i / cols) as f32,
-            w - 2.0,
-            h - 2.0,
-        );
-        fill(
-            ui.painter(),
-            r,
-            blend(LINE, core_color(value), (value / 100.0).sqrt()),
-        );
-        core_tip(ui, r, i, value);
+        let col = i % cols;
+        let x = area.left() + pitch * col as f32;
+        let y = area.top() + row_h * (i / cols) as f32;
+        let active = hovered == Some(i);
+        let left = snap(x + inset(col));
+        let right = snap(x + pitch - inset(col + 1));
+        let level = previous.get(i).map_or(value, |&v| lerp(v..=value, tween));
+        let color = core_color(level);
+        let off = if active { READOUT_EDGE } else { LINE };
+        let bottom = y + height;
+        let step = height / steps as f32;
+        for k in 0..steps {
+            let lit = (level * 0.01 * steps as f32 - k as f32).clamp(0., 1.);
+            let low = snap(bottom - step * k as f32);
+            let high =
+                snap(bottom - step * (k + 1) as f32) + if k + 1 < steps { 1. / ppp } else { 0. };
+            let bar = Rect::from_min_max(pos2(left, high), pos2(right, low));
+            if bar.is_positive() {
+                mesh.add_colored_rect(bar, blend(off, color, lit));
+            }
+        }
+        if active {
+            // Remain visible even on a fully lit or idle meter.
+            let y = snap(bottom);
+            mesh.add_colored_rect(
+                Rect::from_min_max(pos2(left, y - 1. / ppp), pos2(right, y)),
+                BRIGHT,
+            );
+        }
     }
-}
-fn core_tip(ui: &Ui, r: Rect, i: usize, value: f32) {
-    if ui.rect_contains_pointer(r) {
-        Tooltip::always_open(
-            ui.ctx().clone(),
-            ui.layer_id(),
-            ui.scope_id().with(("logical", i)),
-            r,
-        )
-        .at_pointer()
-        .show(|ui| {
-            ui.label(format!("Logical CPU {i}    {value:.1}%"));
-        });
-    }
+    p.add(mesh);
+    hovered
 }
 
 fn compact_cpu(name: &str) -> String {

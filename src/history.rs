@@ -174,6 +174,16 @@ pub struct Series {
 }
 
 impl History {
+    /// Keep the CPU detail layout through one missed poll, without carrying
+    /// forward an old temperature or crossing a pause in sampling.
+    pub(crate) fn recent_temperature_source(&self) -> Option<&'static str> {
+        let newest = self.records.back()?.at;
+        self.records.iter().rev().take(2).find_map(|row| {
+            (newest.duration_since(row.at) <= MAX_GAP && row.value(Metric::CpuTemp).is_some())
+                .then_some(row.temp_source.unwrap_or("CPU"))
+        })
+    }
+
     fn invalidate(&mut self) {
         self.traces
             .get_mut()

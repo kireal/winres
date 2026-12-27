@@ -17,7 +17,7 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
-use crate::{history::History, insights::Journal};
+use crate::{history::History, insights::Journal, patterns};
 use eframe::egui;
 use gpu::{GpuAdapter, GpuSample};
 use host::HostSample;
@@ -143,6 +143,7 @@ pub struct Inbox {
     pub latest: Option<Update>,
     pub history: History,
     pub journal: Journal,
+    pub patterns: Option<patterns::Reports>,
 }
 
 impl Inbox {
@@ -215,6 +216,8 @@ impl Monitor {
         mut schedule: Schedule,
     ) {
         let mut sampler = Sampler::new(schedule.gpu_sensors);
+        let mut tracker = patterns::Tracker::default();
+        let mut next_report = Instant::now();
         let mut primed = false;
         loop {
             let start = Instant::now();
@@ -227,7 +230,20 @@ impl Monitor {
                     time: SystemTime::now(),
                     ready,
                 };
-                inbox.lock().unwrap().publish(update);
+                // Track every sample, including while the window is hidden.
+                // Rank at a reading pace, outside the UI's critical section.
+                tracker.push(update.at, &update.data, ready);
+                let reports = (!ready || update.at >= next_report).then(|| {
+                    next_report = update.at + Duration::from_secs(10);
+                    patterns::WINDOWS.map(|seconds| tracker.report(seconds))
+                });
+                {
+                    let mut inbox = inbox.lock().unwrap();
+                    if reports.is_some() {
+                        inbox.patterns = reports;
+                    }
+                    inbox.publish(update);
+                }
                 ctx.request_repaint();
                 primed = true;
             }

@@ -628,3 +628,413 @@ fn changing_to_processes_while_paused_clears_the_container_snapshot() {
     app.logic(&ctx, &mut frame);
     assert_eq!(app.containers.snapshot_counts(), (0, 0));
 }
+
+// Inspect the actual painted geometry. A helper that changes size one pass
+// after a width change would be missed by testing the layout function alone.
+fn readout_bounds(frame: &FullOutput) -> Rect {
+    frame
+        .shapes
+        .iter()
+        .fold(Rect::NOTHING, |bounds, item| match &item.shape {
+            Shape::Rect(s) if s.fill == READOUT_EDGE => bounds.union(s.rect),
+            _ => bounds,
+        })
+}
+
+fn labels(frame: &FullOutput) -> impl Iterator<Item = (&str, Rect)> {
+    text_in(&frame.shapes)
+}
+
+#[test]
+fn byte_keeps_the_selected_app_when_greeted_and_can_return_to_highlights() {
+    use crate::patterns::{Finding, Kind, Reports};
+    let (ctx, mut app) = fixture();
+    let size = vec2(1300., 630.);
+    app.motion = true;
+    app.byte.enabled = true;
+    populate(&mut app, 122);
+    let mut reports = Reports::default();
+    for report in &mut reports {
+        report.covered = 60.;
+        for (pid, name, mean) in [(122, "Render.exe", 30.), (123, "PaintBox.exe", 19.)] {
+            report.findings.push(Finding {
+                name: name.into(),
+                pid,
+                started: 1,
+                observed: 60.,
+                kind: Kind::SustainedCpu { mean },
+            });
+        }
+    }
+    app.byte.set_patterns(reports);
+    let _ = render(&ctx, &mut app, size, vec![]);
+    let idle = render(&ctx, &mut app, size, vec![]);
+    let at = |frame: &FullOutput, label: &str| {
+        labels(frame)
+            .find(|(s, _)| *s == label)
+            .unwrap_or_else(|| panic!("missing {label}"))
+            .1
+            .center()
+    };
+    let mut click = |pos| {
+        for pressed in [true, false] {
+            let _ = render(
+                &ctx,
+                &mut app,
+                size,
+                vec![
+                    Event::PointerMoved(pos),
+                    Event::PointerButton {
+                        pos,
+                        button: PointerButton::Primary,
+                        pressed,
+                        modifiers: Modifiers::NONE,
+                    },
+                ],
+            );
+        }
+        render(&ctx, &mut app, size, vec![Event::PointerGone])
+    };
+    let patterns = click(at(&idle, "APP PATTERNS"));
+    assert!(labels(&patterns).any(|(s, _)| s.starts_with("Running apps only")));
+    let selected = click(at(&patterns, "PaintBox.exe"));
+    let shows_choice = |frame: &FullOutput| {
+        labels(frame).any(|(s, _)| s.contains("PaintBox.exe (123)") && s.contains("19.0%"))
+    };
+    assert!(shows_choice(&selected));
+    let greeted = click(pos2(1145., 155.));
+    assert!(shows_choice(&greeted));
+    let highlights = click(at(&greeted, "HIGHLIGHTS"));
+    assert!(labels(&highlights).any(|(s, _)| s == "Avg load"));
+    assert!(!shows_choice(&highlights));
+}
+
+fn readout_labels(frame: &FullOutput, card: Rect) -> Vec<(&str, Rect)> {
+    // Discard text painted under the card, e.g. a neighbouring graph's scale.
+    let first = frame
+        .shapes
+        .iter()
+        .position(|item| {
+            matches!(
+                &item.shape, Shape::Rect(s) if s.fill == READOUT_EDGE
+            )
+        })
+        .unwrap();
+    text_in(&frame.shapes[first..])
+        .filter(|(_, r)| card.contains(r.center()))
+        .collect()
+}
+
+fn text_in(shapes: &[epaint::ClippedShape]) -> impl Iterator<Item = (&str, Rect)> {
+    shapes.iter().filter_map(|item| {
+        let Shape::Text(s) = &item.shape else {
+            return None;
+        };
+        Some((s.galley.text(), Rect::from_min_size(s.pos, s.galley.size())))
+    })
+}
+
+#[test]
+fn readout_stays_fixed_across_units_gaps_and_latest_sample() {
+    let (ctx, mut app) = fixture();
+    let t = Instant::now();
+    for (sec, rate) in [
+        (0, Some(0)),
+        (1, Some(0)),
+        (2, Some(12 << 10)),
+        (3, None),
+        (4, Some(103 << 20)),
+        (5, Some(8 << 30)),
+    ] {
+        let net = &mut app.sample.host.network;
+        net.valid = rate.is_some();
+        net.down_bps = rate.unwrap_or(0);
+        app.history.push(t + Duration::from_secs(sec), &app.sample);
+    }
+    let size = vec2(960., 630.);
+    let _ = render(&ctx, &mut app, size, vec![]);
+    let initial = render(&ctx, &mut app, size, vec![]);
+    let graph = initial
+        .shapes
+        .iter()
+        .find_map(|item| match &item.shape {
+            Shape::Rect(s) if s.fill == INSET && s.rect.contains(pos2(540., 346.)) => Some(s.rect),
+            _ => None,
+        })
+        .unwrap();
+    let mut bounds = None;
+    for (fraction, expected) in [
+        (0.1, "0 B/s"),
+        (0.3, "12.0 KiB/s"),
+        (0.54, "No sample"),
+        (0.7, "103.0 MiB/s"),
+        (0.97, "8.00 GiB/s"),
+        (0.12, "0 B/s"),
+    ] {
+        let cursor = pos2(graph.left() + fraction * graph.width(), graph.center().y);
+        let frame = render(&ctx, &mut app, size, vec![Event::PointerMoved(cursor)]);
+        let card = readout_bounds(&frame);
+        assert!(card.is_positive() && !card.intersects(graph));
+        assert_eq!(card, *bounds.get_or_insert(card));
+        let readings = readout_labels(&frame, card);
+        assert!(
+            readings.iter().any(|(s, _)| *s == expected),
+            "{expected} missing: {readings:?}"
+        );
+        assert!(readings.iter().all(|(_, r)| card.contains_rect(*r)));
+        assert_eq!(readings.len(), 5);
+        if expected == "No sample" {
+            assert_eq!(
+                readings.iter().filter(|(s, _)| *s == format::DASH).count(),
+                2
+            );
+        }
+    }
+    let gone = render(&ctx, &mut app, size, vec![Event::PointerGone]);
+    assert_eq!(readout_bounds(&gone), Rect::NOTHING);
+    let pos = graph.center();
+    for pressed in [true, false] {
+        let frame = render(
+            &ctx,
+            &mut app,
+            size,
+            vec![
+                Event::PointerMoved(pos),
+                Event::PointerButton {
+                    pos,
+                    button: PointerButton::Primary,
+                    pressed,
+                    modifiers: Modifiers::NONE,
+                },
+            ],
+        );
+        assert_eq!(readout_bounds(&frame), Rect::NOTHING);
+    }
+    assert_eq!(app.dialog, Some(Dialog::Instrument(Instrument::Network)));
+}
+
+#[test]
+fn detail_readouts_keep_stats_in_place_for_all_instruments() {
+    let (ctx, mut app) = fixture();
+    ctx.global_style_mut(|s| s.animation_time = 0.);
+    app.sample.power.cpu_temp_c = Some(64.);
+    app.sample.power.temp_source = Some("Sensor");
+    populate(&mut app, 122);
+    let size = vec2(960., 630.);
+    for kind in Instrument::ALL {
+        app.dialog = Some(Dialog::Instrument(kind));
+        for _ in 0..3 {
+            let _ = render(&ctx, &mut app, size, vec![Event::PointerGone]);
+        }
+        let columns = |output: &FullOutput| {
+            labels(output)
+                .filter(|(s, _)| matches!(*s, "Current" | "Minimum" | "Average" | "Peak"))
+                .map(|(_, r)| r)
+                .collect::<Vec<_>>()
+        };
+        let idle = render(&ctx, &mut app, size, vec![]);
+        let stats = columns(&idle);
+        assert_eq!(stats.len(), 4);
+        let mut previous = None;
+        for x in [69., 197., 704., 893.] {
+            let pos = pos2(x, 154.);
+            let output = render(&ctx, &mut app, size, vec![Event::PointerMoved(pos)]);
+            let slot = readout_bounds(&output);
+            assert!(
+                slot.is_positive() && !slot.contains(pos),
+                "Missing readout for {kind:?} at {pos:?}"
+            );
+            assert_eq!(slot, *previous.get_or_insert(slot));
+            assert_eq!(columns(&output), stats);
+            assert!(stats.iter().all(|r| !r.intersects(slot)));
+            let rows = readout_labels(&output, slot);
+            assert_eq!(
+                rows.len(),
+                if kind == Instrument::Power { 4 } else { 3 },
+                "{kind:?}: {rows:?}"
+            );
+            assert!(rows.iter().all(|(_, r)| slot.contains_rect(*r)));
+        }
+    }
+}
+
+#[test]
+fn core_readout_stays_in_its_header_and_detail_scrubbing_works() {
+    let (ctx, mut app) = fixture();
+    ctx.global_style_mut(|s| s.animation_time = 0.);
+    populate(&mut app, 122);
+    let size = vec2(960., 630.);
+    app.dialog = Some(Dialog::Instrument(Instrument::Cpu));
+    let _ = render(&ctx, &mut app, size, vec![]);
+    let idle = render(&ctx, &mut app, size, vec![]);
+    let core = labels(&idle)
+        .find(|(s, r)| *s == "00" && r.center().y > 400.)
+        .unwrap()
+        .1;
+    let frame = render(
+        &ctx,
+        &mut app,
+        size,
+        vec![Event::PointerMoved(core.center())],
+    );
+    let header = readout_bounds(&frame);
+    assert!(header.is_positive() && header.height() <= 26. && header.bottom() <= core.top());
+    assert!(
+        readout_labels(&frame, header)
+            .iter()
+            .any(|(s, _)| *s == "Logical CPU 0")
+    );
+    for (s, r) in labels(&idle) {
+        assert!(!r.intersects(header), "core readout covers {s}");
+    }
+    let pos = pos2(330., 154.);
+    let pressed = render(
+        &ctx,
+        &mut app,
+        size,
+        vec![
+            Event::PointerMoved(pos),
+            Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed: true,
+                modifiers: Modifiers::NONE,
+            },
+        ],
+    );
+    let dragged = render(
+        &ctx,
+        &mut app,
+        size,
+        vec![Event::PointerMoved(pos2(730., 154.))],
+    );
+    let column = readout_bounds(&pressed);
+    assert!(column.is_positive());
+    assert_eq!(column, readout_bounds(&dragged));
+    assert_ne!(
+        readout_labels(&pressed, column)[0].0,
+        readout_labels(&dragged, column)[0].0
+    );
+}
+
+#[test]
+fn cpu_and_power_graphs_share_width_above_and_below_the_thread_strip() {
+    let (ctx, mut app) = fixture();
+    populate(&mut app, 12);
+    for size in [vec2(960., 630.), vec2(1760., 930.)] {
+        let idle = render(&ctx, &mut app, size, vec![Event::PointerGone]);
+        let graphs: Vec<_> = idle
+            .shapes
+            .iter()
+            .filter_map(|item| match &item.shape {
+                Shape::Rect(s)
+                    if s.fill == INSET
+                        && s.rect.left() < 40.
+                        && s.rect.width() > 350.
+                        && s.rect.height() > 40. =>
+                {
+                    Some(s.rect)
+                }
+                _ => None,
+            })
+            .collect();
+        let [cpu, power] = graphs.as_slice() else {
+            panic!("Expected two full-width graphs, got {graphs:?}");
+        };
+        assert_eq!(cpu.x_range(), power.x_range());
+        let (_, title) = labels(&idle)
+            .find(|(s, _)| *s == "Load per thread")
+            .unwrap();
+        let y = title.center().y + 17.;
+        assert!(cpu.bottom() < title.top() && y < power.top());
+        let mut value_edge = None;
+        for (i, pct) in [(0, 0.), (15, 9.2), (16, 86.), (31, 100.)] {
+            app.sample.host.cores[i] = pct;
+            let x = cpu.left() + cpu.width() * (i as f32 + 0.5) / 32.;
+            let frame = render(&ctx, &mut app, size, vec![Event::PointerMoved(pos2(x, y))]);
+            assert_eq!(readout_bounds(&frame), Rect::NOTHING);
+            let row: Vec<_> = labels(&frame)
+                .filter(|(_, r)| {
+                    cpu.x_range().contains(r.center().x)
+                        && (r.center().y - title.center().y).abs() < 2.
+                })
+                .collect();
+            let (_, id) = row
+                .iter()
+                .find(|(s, _)| *s == format!("Logical CPU {i:02}"))
+                .unwrap();
+            let (_, value) = row
+                .iter()
+                .find(|(s, _)| *s == format!("{pct:.1}%"))
+                .unwrap();
+            assert_eq!(value.right(), *value_edge.get_or_insert(value.right()));
+            assert!(id.right() < value.left());
+            assert!(
+                row.iter()
+                    .filter(|(s, _)| s.starts_with("Avg") || s.starts_with("Peak"))
+                    .all(|(_, r)| r.left() > value.right())
+            );
+        }
+    }
+}
+
+#[test]
+fn missing_cpu_temperature_keeps_layout_for_one_poll_only() {
+    let (_, mut app) = fixture();
+    let start = Instant::now();
+    for (second, temp, visible) in [
+        (0, Some(40.), true),
+        (1, None, true),
+        (2, None, false),
+        (3, Some(41.), true),
+        (30, None, false),
+    ] {
+        app.sample.power.temp_source = temp.map(|_| "CPU probe");
+        app.sample.power.cpu_temp_c = temp;
+        app.history
+            .push(start + Duration::from_secs(second), &app.sample);
+        assert_eq!(
+            app.history.recent_temperature_source(),
+            visible.then_some("CPU probe")
+        );
+    }
+}
+
+#[test]
+fn missing_cpu_temperature_removes_the_plot_row_and_instructions() {
+    let (ctx, mut app) = fixture();
+    ctx.global_style_mut(|s| s.animation_time = 0.);
+    let size = vec2(1350., 790.);
+    app.sample.power.temp_source = Some("CPU probe");
+    for temperature in [None, Some(65.), None] {
+        app.sample.power.cpu_temp_c = temperature;
+        populate(&mut app, 6);
+        app.dialog = None;
+        let home = render(&ctx, &mut app, size, vec![]);
+        assert!(!labels(&home).any(|(s, _)| s == "—°C"));
+        assert_eq!(
+            labels(&home).any(|(s, _)| s == "65°C"),
+            temperature.is_some()
+        );
+        app.dialog = Some(Dialog::Instrument(Instrument::Cpu));
+        let _ = render(&ctx, &mut app, size, vec![]);
+        let detail = render(&ctx, &mut app, size, vec![]);
+        assert!(
+            !labels(&detail)
+                .any(|(s, _)| s.contains("Shared Memory") || s.contains("No CPU temperature"))
+        );
+        assert_eq!(
+            labels(&detail).any(|(s, _)| s == "CPU temperature"),
+            temperature.is_some()
+        );
+        assert_eq!(
+            labels(&detail).any(|(s, _)| s.contains("CPU probe")),
+            temperature.is_some()
+        );
+        let wide = detail.shapes.iter().any(|s| {
+            matches!(&s.shape, Shape::Rect(r)
+            if r.fill == INSET && r.rect.width() > 800. && r.rect.height() > 140.)
+        });
+        assert_eq!(wide, temperature.is_none());
+    }
+}

@@ -93,10 +93,12 @@ jobs:
           cat > notes.md <<'NOTES'
           **Windows x64** · Download **WinRes.exe** below and open it. No installer or administrator access is required. This build is unsigned. Tested on Windows 11 x64 with OpenGL graphics.
 
-          - Choose **30m** or **1h** in any detail panel. Power, network and disk graphs now use the full panel width.
-          - Press **C** to switch between processes and [local Docker containers](https://github.com/kireal/winres/blob/main/docs/Guide.md#containers) in Windows and running WSL distributions.
-          - Press **1** for CPU temperature, **4** for power sources or **F1** for sensor status. [Sensor setup](https://github.com/kireal/winres/blob/main/docs/Guide.md#cpu-temperature-and-system-power). System watts require a supported meter.
-          - Press **B** to ask Byte about recent activity, temperature, energy use or the current container list. History stays in memory and starts when you open WinRes.
+          - Open **Byte → App Patterns** to spot rising memory or CPU use, repeated CPU bursts, sustained load and heavy transfers. Try “Which apps are growing?” or “CPU for example.exe”. History stays in memory for the current run and clears on exit.
+          - Move over Byte’s desk and click for a wave. Click the speech bubble to resume automatic updates.
+          - CPU and Power have full-width graphs. Hover over the meter strip above Power to inspect a single CPU thread.
+          - Hover over any dashboard graph. The readout stays in place when the numbers, units and timestamps change.
+          - Click a graph to compare the selected sample with the current reading in the table below. Gaps are labelled **No sample**.
+          - CPU temperature appears only when available. Press **F1** for [sensor status and setup](https://github.com/kireal/winres/blob/main/docs/Guide.md#cpu-temperature-and-system-power).
 
           The portable ZIP includes the EXE, icon, guide and license notices. SHA256SUMS.txt covers the standalone EXE and both WinRes ZIPs. [Check your download](https://github.com/kireal/winres/blob/main/docs/Guide.md#check-your-download).
           NOTES

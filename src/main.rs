@@ -7,6 +7,7 @@ mod containers;
 mod history;
 mod icons;
 mod insights;
+mod patterns;
 mod process;
 mod telemetry;
 

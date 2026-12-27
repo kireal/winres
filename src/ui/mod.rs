@@ -746,6 +746,12 @@ impl eframe::App for App {
         }
         self.history.append(inbox.history);
         self.byte.journal.append(inbox.journal, self.private);
+        // Private snapshots never receive process identities from the tracker.
+        if !self.private
+            && let Some(reports) = inbox.patterns
+        {
+            self.byte.set_patterns(reports);
+        }
         if let Some(mut update) = inbox.latest
             && (update.ready || self.last_read.is_none())
         {
@@ -808,7 +814,10 @@ impl eframe::App for App {
             };
             let side = body.with_min_x(body.right() - width);
             body.set_right(side.left() - gap);
-            if self.byte.draw(ui, side, self.motion, self.schedule.paused) {
+            if self
+                .byte
+                .draw(ui, side, self.motion && !self.private, self.schedule.paused)
+            {
                 self.byte.enabled = false;
             }
         }

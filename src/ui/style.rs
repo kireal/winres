@@ -7,6 +7,7 @@ pub const PANEL: Color32 = rgb(0x111a2c);
 pub const RAISED: Color32 = rgb(0x19253b);
 pub const INSET: Color32 = rgb(0x0c1424);
 pub const EDGE: Color32 = rgb(0x2c405b);
+pub const READOUT_EDGE: Color32 = rgb(0x415875);
 pub const LINE: Color32 = rgb(0x213049);
 pub const BRIGHT: Color32 = rgb(0xeff6ff);
 pub const INK: Color32 = rgb(0xd5e1f2);
