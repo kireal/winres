@@ -1,0 +1,77 @@
+# Using WinRes
+
+## Start here
+
+Open **WinRes.exe** from the portable package. It runs as a standard user. The app embeds its fonts, artwork and icon. It uses the graphics driver’s OpenGL support for drawing. No service, account or AI runtime is needed.
+
+- **Click any panel** to expand it. Hover over a line to inspect the reading at that time. Use the GPU panel to select a device when several are present.
+- **Click a process** for its parent, age, thread count, power estimates and resource breakdown. Click a heading to sort, then click again to reverse. Unavailable readings sort last.
+- **Press B** to show or hide Byte. A narrow window or full process list opens Byte in a floating panel. In the side panel, click the character or speech bubble to cycle through updates.
+- **Press F1** to adjust sampling and motion. The default interval is one second. Choose 0.5, 1, 2 or 5 seconds. For fewer redraws choose a longer interval and switch off **Smooth updates**. Disabling **GPU hardware sensors** avoids optional driver queries that may wake a discrete GPU.
+
+## Ask Byte
+
+Try **What happened in the last 30 minutes?**, **Who was writing to disk?**, **RAM change**, **GPU memory**, **Energy 1h**, **GPU temperature** or **CPU 15m**. Click **Recap**, **Spikes**, **Top apps**, a highlighted event or a summary reading for more detail. Type `help` for examples.
+
+Byte recognizes short questions with local rules. It reports observed peaks, busy periods, changes in load and RAM, transfer volumes and watt-hours. **Top apps** shows how long each leading executable topped the individual CPU or GPU readings. That duration differs from cumulative CPU time. Several programs can be active at a peak. Temperature questions use the highest readings available in the window.
+
+History starts when WinRes opens. Byte shows the time actually observed in the selected window. Averages, traffic and energy are weighted by elapsed time. Pauses and long gaps do not count. An asterisk indicates incomplete coverage for that reading. The main GPU supplies Byte’s graphics history. Byte keeps measurements and leading process names in memory for up to one hour and discards them on exit. Questions stay on this PC.
+
+## Find a process
+
+Use `/` or `Ctrl+F`. Type part of a name or a PID, or combine filters with spaces. All terms must match.
+
+| Search | Result |
+| --- | --- |
+| `cpu>2 ram>1g` | Uses more than 2% of total CPU and 1 GiB of RAM |
+| `gpu>0 vram>=512m` | Active GPU users holding at least 512 MiB |
+| `net>50k` | More than 50 KiB/s sent and received together |
+| `write>1m threads>=4` | Over 1 MiB/s of writes and at least four threads |
+| `cpuw>5 gpuw<3` | Estimated CPU power over 5 W and measured GPU activity corresponding to under 3 W |
+| `power>=1w` | At least one watt of combined estimated active power |
+
+Other fields include `pid` and `read`. Byte units use powers of 1024. A filter on a missing counter does not match, including comparisons with zero. A dash means the reading was unavailable. A zero is an observed value. Grouping combines executables with the same name. The Count column sorts by the number of instances.
+
+## Controls
+
+| Key | Action |
+| --- | --- |
+| `Space` | Pause or resume sampling |
+| `1` through `6` | CPU, GPU, memory, power, network or disk details |
+| `B` | Toggle Byte |
+| `F` / `G` | Full process list / group by name |
+| `S` / `R` | Next sort key / reverse order |
+| `W` | Cycle CPU, GPU and combined power sorting. Right-click the power heading to choose directly |
+| `↑` `↓` / `Enter` | Select a row / open its details |
+| `/` or `Ctrl+F` | Search processes |
+| `P` / `F11` | Always on top / fullscreen |
+| `F1` / `Esc` | Settings / back |
+
+The footer changes the chart window between 30 seconds, 1 minute, 5 minutes and 15 minutes. Byte’s longer analysis window is independent. WinRes saves changed display options on normal exit in `%LOCALAPPDATA%\WinRes\preferences.ini`. Delete this file with the app closed to restore the defaults.
+
+## Reading the numbers
+
+**Power.** Check the scope next to the watts. **System** requires a supported system meter, PSU reading or discharging battery. Open Power to see the source. PSU output, wall input and battery discharge measure different points. **CPU + GPU** is a subtotal of the CPU package and measured discrete graphics boards. Every discrete board must have a reading for this subtotal. The GPU sensor can reflect the board or the graphics chip alone. Check the GPU detail view for the source. Other components and PSU losses can add to the draw. An integrated GPU can share package power and is never added twice. **CPU only** or **GPU only** means only that part was available.
+
+**Process power.** The `~` marks an estimate. WinRes apportions measured CPU core power by load, falling back to a share of package watts when individual core readings are incomplete. It apportions discrete GPU board power by process activity. Idle power and unobserved activity can remain unassigned. Combined estimates include whichever components have readings. The process detail panel shows each component separately.
+
+**Optional HWiNFO.** Open HWiNFO’s Sensors window, enable **Shared Memory Support** in its settings and keep Sensors running. WinRes checks for shared data automatically. Its F1 panel shows the connection state. Available sensors depend on the hardware and HWiNFO edition. WinRes never starts HWiNFO or changes its settings.
+
+**CPU, RAM and graphics.** CPU percentages use total logical processor capacity. Core meters in the power view refer to physical cores when exposed by the hardware. Cached memory overlaps other memory categories. Process working sets and GPU allocations can include shared pages. GPU load follows the busiest reported engine. The process list accounts for all adapters.
+
+**Traffic and disk.** The dashboard distinguishes download from upload and reads from writes. Process network traffic combines both directions and Windows may charge some traffic to System. On Windows builds without recognized per-process disk and network counters, the table labels general I/O explicitly and leaves network unavailable. Physical disk throughput and bytes attributed to processes can differ due to caching.
+
+## Launch options
+
+```powershell
+.\WinRes.exe --view byte
+.\WinRes.exe --view processes --size 1440x900
+.\WinRes.exe --still --counters-only
+.\WinRes.exe --snapshot .\dashboard.png --private --after 20
+```
+
+`--view` accepts `dashboard` (without Byte), `byte`, `processes`, `cpu`, `gpu`, `memory`, `power`, `network`, `disk`, `settings` or `licenses`. `--size` uses logical pixels. `--still` switches off smooth updates. `--counters-only` disables optional vendor GPU probes. Explicit dashboard and Byte layouts, sensor or motion overrides and snapshot sessions leave saved preferences unchanged.
+
+`--snapshot` saves one PNG after 10 seconds by default and exits. `--after` accepts 1 to 900 seconds. `--private` only affects snapshots. It masks process names and IDs and selected hardware labels. Review the picture before sharing it. Resource values, uptime, drive letters and other details can remain visible.
+
+[Back to WinRes](../README.md) · [Sources and performance notes](Sources.md)

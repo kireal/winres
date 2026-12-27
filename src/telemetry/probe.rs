@@ -1,0 +1,265 @@
+//! Optional drivers can stall during discovery, sampling or teardown. The
+//! monitor thread always samples the host and gives both drivers one deadline.
+
+use super::{
+    Sample,
+    gpu::{GpuSample, GpuSampler},
+    host::HostSampler,
+    power::{PowerSample, PowerSampler},
+};
+use std::{
+    sync::mpsc::{self, Receiver, SyncSender},
+    thread::{self, JoinHandle},
+    time::{Duration, Instant},
+};
+
+pub(super) struct Sampler {
+    host: HostSampler,
+    gpu: Probe<bool, GpuSample>,
+    power: Probe<(), PowerSample>,
+    first: bool,
+}
+
+impl Sampler {
+    pub(super) fn new(gpu_sensors: bool) -> Self {
+        Self {
+            host: HostSampler::new(),
+            gpu: Probe::spawn(
+                "WinRes GPU",
+                move || GpuSampler::with_sensors(gpu_sensors),
+                |gpu, enabled| {
+                    gpu.set_sensors_enabled(enabled);
+                    gpu.sample()
+                },
+            ),
+            power: Probe::spawn("WinRes power", PowerSampler::new, |power, ()| {
+                power.sample()
+            }),
+            first: true,
+        }
+    }
+
+    pub(super) fn sample(&mut self, gpu_sensors: bool) -> Sample {
+        let start = Instant::now();
+        let deadline = start + Duration::from_millis(if self.first { 900 } else { 180 });
+        self.first = false;
+        self.gpu.request(gpu_sensors, deadline);
+        self.power.request((), deadline);
+        let mut sample = Sample {
+            host: self.host.sample(),
+            gpu: self.gpu.receive(deadline).unwrap_or_default(),
+            power: self.power.receive(deadline).unwrap_or_default(),
+            collection_ms: 0.0,
+        };
+        sample.merge_sensors();
+        sample.collection_ms = start.elapsed().as_secs_f32() * 1000.0;
+        sample
+    }
+}
+
+impl Drop for Sampler {
+    fn drop(&mut self) {
+        // Signal both owners before waiting for either to release its handles.
+        self.gpu.requests.take();
+        self.power.requests.take();
+    }
+}
+
+enum State {
+    Idle,
+    Requested,
+    TimedOut,
+}
+
+struct Probe<I, T> {
+    requests: Option<SyncSender<(I, Instant)>>,
+    replies: Receiver<Option<T>>,
+    state: State,
+    owner: Option<JoinHandle<()>>,
+}
+
+impl<I: Send + 'static, T: Send + 'static> Probe<I, T> {
+    /// Only commands and snapshots cross threads. Native handles in S need
+    /// not implement Send, including when the driver is first initialized.
+    fn spawn<S>(
+        name: &str,
+        mut init: impl FnMut() -> S + Send + 'static,
+        mut read: impl FnMut(&mut S, I) -> T + Send + 'static,
+    ) -> Self {
+        let (requests, commands) = mpsc::sync_channel(1);
+        let (answers, replies) = mpsc::sync_channel(1);
+        let owner = thread::Builder::new()
+            .name(name.into())
+            .spawn(move || {
+                let mut source = None;
+                while let Ok((input, deadline)) = commands.recv() {
+                    // Initialize lazily. A slow startup must not cause another
+                    // driver call after its deadline, e.g. while paused.
+                    let mut output = None;
+                    if Instant::now() < deadline {
+                        let sensor = source.get_or_insert_with(&mut init);
+                        if Instant::now() < deadline {
+                            let value = read(sensor, input);
+                            if Instant::now() <= deadline {
+                                output = Some(value);
+                            }
+                        }
+                    }
+                    if answers.send(output).is_err() {
+                        break;
+                    }
+                }
+            })
+            .ok();
+        // A failed spawn drops the command receiver. Requests then fail
+        // immediately without making the other sensors unavailable.
+        Self {
+            requests: Some(requests),
+            replies,
+            state: State::Idle,
+            owner,
+        }
+    }
+
+    fn request(&mut self, input: I, deadline: Instant) -> bool {
+        // Never enqueue a second operation while the first is in flight.
+        // A late reply only acknowledges that the owner can accept work again.
+        if !matches!(self.state, State::Idle) && self.replies.try_recv().is_err() {
+            return false;
+        }
+        let sent = self
+            .requests
+            .as_ref()
+            .is_some_and(|tx| tx.try_send((input, deadline)).is_ok());
+        self.state = if sent { State::Requested } else { State::Idle };
+        sent
+    }
+
+    fn receive(&mut self, deadline: Instant) -> Option<T> {
+        if !matches!(self.state, State::Requested) {
+            return None;
+        }
+        self.state = State::TimedOut;
+        // A ready reply is still usable if host or the other driver took the
+        // entire budget. Each owner already checked the completion time.
+        let value = self
+            .replies
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .ok()?;
+        self.state = State::Idle;
+        value
+    }
+}
+
+impl<I, T> Drop for Probe<I, T> {
+    fn drop(&mut self) {
+        self.requests.take();
+        // Don't join a stalled native call. Its owner will still destroy its
+        // own sensor and exit on disconnect if the driver eventually returns.
+        if matches!(self.state, State::Idle)
+            && let Some(owner) = self.owner.take()
+        {
+            let _ = owner.join();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::rc::Rc;
+
+    const GUARD: Duration = Duration::from_secs(5);
+
+    #[test]
+    fn ready_reply_survives_another_provider_using_the_entire_budget() {
+        let (tx, replies) = mpsc::sync_channel(1);
+        tx.send(Some(42)).unwrap();
+        let mut probe = Probe::<(), _> {
+            requests: None,
+            replies,
+            owner: None,
+            state: State::Requested,
+        };
+        assert_eq!(probe.receive(Instant::now()), Some(42));
+        assert_eq!(probe.receive(Instant::now()), None);
+    }
+
+    #[test]
+    fn blocked_provider_skips_ticks_then_discards_the_old_reply() {
+        let (began, started) = mpsc::channel();
+        let (release, blocked) = mpsc::channel();
+        let mut probe = Probe::spawn(
+            "blocked",
+            || Rc::new(()),
+            move |_, tick| {
+                began.send(tick).unwrap();
+                if tick == 1 {
+                    blocked.recv().unwrap();
+                }
+                tick
+            },
+        );
+        let until = Instant::now() + GUARD;
+        assert!(probe.request(1, until));
+        assert_eq!(started.recv_timeout(GUARD).unwrap(), 1);
+        // Simulate exhausting the shared budget while the driver is blocked.
+        assert_eq!(probe.receive(Instant::now()), None);
+        for tick in 2..5 {
+            assert!(!probe.request(tick, until));
+            assert_eq!(probe.receive(until), None);
+        }
+        release.send(()).unwrap();
+        // Synchronize with the reply becoming available, not a guessed delay.
+        while !probe.request(5, until) {
+            assert!(Instant::now() < until, "worker did not recover");
+            thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(probe.receive(until), Some(5));
+        assert_eq!(started.recv_timeout(GUARD).unwrap(), 5);
+    }
+
+    #[test]
+    fn expired_request_does_not_initialize_or_sample_a_driver() {
+        let (called, events) = mpsc::channel();
+        let mut probe = Probe::spawn(
+            "expired",
+            move || called.send(()).unwrap(),
+            |_, input| input,
+        );
+        assert!(probe.request(1, Instant::now()));
+        assert_eq!(probe.receive(Instant::now() + GUARD), None);
+        assert!(events.try_recv().is_err());
+        let until = Instant::now() + GUARD;
+        assert!(probe.request(2, until));
+        assert_eq!(probe.receive(until), Some(2));
+        events.recv_timeout(GUARD).unwrap();
+    }
+
+    #[test]
+    fn timed_out_driver_cleans_up_on_its_owner_after_disconnect() {
+        let (entered, started) = mpsc::channel();
+        let (release, blocked) = mpsc::channel();
+        let (done, finished) = mpsc::channel();
+        struct Sensor(mpsc::Sender<thread::ThreadId>);
+        impl Drop for Sensor {
+            fn drop(&mut self) {
+                let _ = self.0.send(thread::current().id());
+            }
+        }
+        let mut probe = Probe::spawn(
+            "owner",
+            move || Sensor(done.clone()),
+            move |_, ()| {
+                entered.send(thread::current().id()).unwrap();
+                blocked.recv_timeout(GUARD).unwrap();
+            },
+        );
+        assert!(probe.request((), Instant::now() + GUARD));
+        let owner = started.recv_timeout(GUARD).unwrap();
+        assert_eq!(probe.receive(Instant::now()), None);
+        drop(probe);
+        release.send(()).unwrap();
+        assert_eq!(finished.recv_timeout(GUARD).unwrap(), owner);
+    }
+}

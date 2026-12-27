@@ -1,0 +1,58 @@
+# Implementation and sources
+
+## Design
+
+WinRes takes its compact CPU, GPU and power overview from [macmon](https://github.com/vladkens/macmon/tree/73d58f51f609cc7c4285440a76e931dfd20f3e11). The resource panels, meters, paired traffic charts and sortable process list follow [btop](https://github.com/aristocratos/btop/tree/d6bc536030fb0485a0cc944f47a18ee61c258aa3). Both repositories were used as references. The Windows collectors, rendering code, Byte, skyline, pixel glyphs and icon artwork were built independently for this app.
+
+The interface uses [Jersey 10](https://github.com/google/fonts/tree/main/ofl/jersey10) for pixel headings, [Geist](https://github.com/vercel/geist-font) for text and [JetBrains Mono](https://github.com/JetBrains/JetBrainsMono) for readings. Their Open Font License files are in `assets/fonts` and the packaged notices.
+
+## Windows data path
+
+- The host thread reads Windows processor, memory, process, disk and network statistics. The process snapshot uses PID plus creation time to detect reuse. The optional extension is accepted only for recognized record layouts. [Microsoft system information](https://learn.microsoft.com/en-us/windows/win32/api/winternl/nf-winternl-ntquerysysteminformation) and [System Informer structure definitions](https://github.com/winsiderss/systeminformer/blob/master/phnt/include/ntexapi.h).
+- Interface counters use stable LUIDs. The total favors hardware interfaces to reduce double counting of virtual routes. Disk rates prefer physical disk counters. [Windows IP Helper](https://learn.microsoft.com/en-us/windows/win32/api/netioapi/nf-netioapi-getiftable2) and [Performance Data Helper](https://learn.microsoft.com/en-us/windows/win32/perfctrs/using-the-pdh-functions-to-consume-counter-data).
+- GPU usage comes from Windows engine counters matched to DXGI devices. Groups combine process activity by engine before choosing the busiest engine. Shared graphics allocations may be charged to multiple owners. [Microsoft’s GPU accounting guide](https://devblogs.microsoft.com/directx/gpus-in-the-task-manager/).
+- Optional driver queries supply clocks, temperature, fan and board power where supported. [NVIDIA NVML](https://docs.nvidia.com/deploy/nvml-api/latest/api/group__nvmlDeviceQueries.html) and [AMD ADL SDK](https://github.com/GPUOpen-LibrariesAndSDKs/display-library).
+- CPU power uses Windows meter readings. Package and physical core meters may overlap. The component subtotal excludes integrated GPU power and requires readings from every detected discrete board. [Windows Energy Meter Interface](https://learn.microsoft.com/en-us/windows-hardware/drivers/powermeter/energy-meter-interface).
+- HWiNFO integration reads an existing local mapping under the producer’s mutex. It checks structure bounds and timestamps, and reconnects on later polls. It can supply CPU sensors, supported system or PSU meters and missing readings for a uniquely matched graphics card. [Shared Memory Interface v2](https://www.hwinfo.com/forum/threads/shared-memory-interface-v2.1032/) and [HWiNFO editions](https://www.hwinfo.com/licenses/).
+
+## How Byte decides what to say
+
+The journal is bounded by time and count. It stores compact readings and the leading process names for selected counters. Its maximum size is 7,204 entries, including boundary samples. It does not collect process command lines, document names or network destinations.
+
+- A busy period needs at least 20 consecutive seconds at 80% CPU, 85% GPU, 85% RAM or 90% VRAM. Byte reports the longest qualifying run for each metric.
+- A transfer burst must reach three times the previous average over 15 to 60 observed seconds. Minimum rates are 0.5 MiB/s for network traffic and 8 MiB/s for disk traffic.
+- A RAM change becomes a highlight after 30 seconds if it reaches both 512 MiB and 2.5% of usable memory. A change in memory use alone cannot diagnose a leak.
+- Byte compares the most recent minute with the preceding minute when both have at least 55 seconds of data. A difference of 22 percentage points can lead the recap.
+- **Top apps** adds up the intervals in which an individual process ranked first in CPU or main GPU use. The executable name with the longest lead wins each category. There is no claim about what that program was doing.
+- Energy is a numerical estimate from watts multiplied by observed seconds and divided by 3,600. Gaps longer than 7.5 seconds, resumption baselines and incompatible power scopes are excluded. Temperature peaks follow the main graphics adapter when multiple devices are available.
+
+## Rendering and verification
+
+The native window uses eframe with the glow OpenGL renderer. Rust prepares chart geometry, UI and text on the CPU. The graphics driver paints the resulting meshes. The sampler runs independently of frame rate. Driver workers have a shared time budget, and the UI takes the latest snapshot while retaining history. The process list renders only visible rows. Chart movement is limited to a short transition after a reading. Dense curves retain local high and low values. Hover inspection uses the same time axis as the drawn curve.
+
+The in-memory benchmark uses synthetic readings for 620 processes, 32 logical processors and a GPU, with Byte open. It measures CPU-side layout and tessellation at 1760×930 and 3840×2160. It excludes sampling, OS window handling, the graphics driver and presentation. Run it on the target machine to compare changes under a similar background load.
+
+```powershell
+cargo test --release --locked ui::tests::measure_dashboard_frames -- --ignored --nocapture
+```
+
+The second benchmark starts the actual Windows collectors and Byte, then measures process CPU time at a one-second sampling interval. It runs a four-second warmup followed by 20 seconds with motion and 12 seconds with still charts. It runs without a window and does not measure GL presentation. Run this benchmark on its own because it measures the entire test process.
+
+```powershell
+cargo test --release --locked ui::tests::measure_live_monitor -- --ignored --nocapture --test-threads=1
+```
+
+The regular tests cover device identity, resets, grouping, filters, sampling gaps, helper timeouts, simulated HWiNFO data, display scaling, chart geometry, keyboard navigation and a synthetic hour of activity.
+
+### Local performance measurements
+
+On the development PC, a Ryzen 9 9950X3D with 32 logical processors running Windows 11, the following were the median frame preparation times across five runs. Each run used 12 warm-up frames followed by 100 measured frames per configuration, with transitions enabled. These timings measure elapsed time on the CPU side. The machine was also running unrelated workloads. They are useful for sizing the work involved in a redraw, and should not be interpreted as native frame rates.
+
+| Dashboard | Chart window | Median | 95th percentile |
+| --- | --- | --- | --- |
+| 1760 × 930 | 1 minute | 1.28 ms | 1.68 ms |
+| 1760 × 930 | 15 minutes | 1.18 ms | 2.58 ms |
+| 3840 × 2160 | 1 minute | 0.67 ms | 1.48 ms |
+| 3840 × 2160 | 15 minutes | 1.54 ms | 3.11 ms |
+
+In a separate live-counter test on this machine at 1760 × 930, the test process consumed 0.5625 CPU seconds in 20.01 seconds with smooth updates and Byte active. That is 0.088% of the total capacity of 32 logical processors. It prepared 157 frames, collected 20 samples and ended with 632 processes in the table. With motion disabled the next 12.01 seconds used 0.3281 CPU seconds (0.085% of total capacity) for 12 frames and 12 samples. These short tests exclude startup and native window presentation. They measure different workloads and do not establish a precise difference between motion settings.

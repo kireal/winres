@@ -1,0 +1,100 @@
+name: Windows CI
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*.*.*']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+jobs:
+  build:
+    name: Test and build Windows x64
+    runs-on: windows-2025
+    timeout-minutes: 35
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      RUSTUP_TOOLCHAIN: stable
+    steps:
+      - name: Check out WinRes
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Prepare Rust and verify release version
+        shell: pwsh
+        run: |
+          rustup toolchain install stable --profile minimal --component rustfmt,clippy --no-self-update
+          if ($LASTEXITCODE) { throw "Rust installation failed" }
+          rustc --version
+          if ($env:GITHUB_REF_TYPE -eq 'tag') {
+            $project = cargo metadata --no-deps --format-version 1 --locked | ConvertFrom-Json
+            $version = $project.packages[0].version
+            if ($env:GITHUB_REF_NAME -cne "v$version" -or $version -notmatch '^\d+\.\d+\.\d+$') {
+              throw "Release tags must match the stable Cargo version v$version"
+            }
+          }
+      - name: Check formatting, lint, test and package
+        shell: pwsh
+        run: ./build.ps1 -Check -Jobs 4
+      - name: Upload standalone EXE
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: dist/WinRes.exe
+          archive: false
+          if-no-files-found: error
+          retention-days: 14
+      - name: Stage verified release files
+        if: github.event_name == 'push' && github.ref_type == 'tag'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-files
+          path: |
+            dist/WinRes.exe
+            dist/WinRes-windows-x64.zip
+            dist/WinRes-source.zip
+            dist/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 7
+
+  release:
+    name: Publish GitHub release
+    needs: build
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Fetch the files from this run
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-files
+      - name: Verify checksums and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          sha256sum --check SHA256SUMS.txt
+          cat > notes.md <<'NOTES'
+          **Windows x64** · Download **WinRes.exe** below and open it. No installer or administrator access is required. This build is unsigned.
+
+          Press **B** to ask Byte about recent activity or **F1** for settings and shortcuts. History stays in memory and starts when you open WinRes. Power readings depend on available sensors.
+
+          The portable ZIP includes the EXE, icon, guide and license notices. SHA256SUMS.txt covers the standalone EXE and both WinRes ZIPs.
+          NOTES
+          gh release create "$GITHUB_REF_NAME" \
+            --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "WinRes ${GITHUB_REF_NAME#v}" --notes-file notes.md \
+            WinRes.exe WinRes-windows-x64.zip WinRes-source.zip SHA256SUMS.txt

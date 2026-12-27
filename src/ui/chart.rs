@@ -1,0 +1,929 @@
+//! Real samples connected with shape-preserving cubics. No moving average
+//! or smoothed numerical readings. Missing data splits a curve into runs.
+use super::{format, style::*};
+use crate::history::{History, MAX_INTERVAL, Metric, Series, Stats};
+use eframe::egui::{
+    epaint::{PathStroke, tessellator::Path},
+    *,
+};
+use std::sync::Arc;
+
+#[derive(Clone)]
+pub struct Trace {
+    pub name: &'static str,
+    pub metric: Metric,
+    pub color: Color32,
+    pub data: Arc<Series>,
+    tween: f32,
+}
+impl Trace {
+    pub fn new(
+        h: &History,
+        seconds: u64,
+        name: &'static str,
+        metric: Metric,
+        color: Color32,
+        tween: f32,
+    ) -> Self {
+        Self {
+            name,
+            metric,
+            color,
+            data: h.series(metric, seconds),
+            tween,
+        }
+    }
+    pub fn stats(&self) -> Stats {
+        self.data.stats
+    }
+}
+
+// Frequencies that stay close to zero still deserve a visible chart.
+// Choose stable steps for the scale so small fluctuations don't rescale it.
+fn scale_max(traces: &[Trace]) -> f32 {
+    let high = traces.iter().map(|t| t.stats().max).fold(0.0, f32::max);
+    match traces[0].metric {
+        Metric::Cpu | Metric::Gpu(_) => [5.0, 10.0, 20.0, 25.0, 40.0, 50.0, 75.0, 100.0]
+            .into_iter()
+            .find(|v| *v >= high * 1.05)
+            .unwrap_or(100.0),
+        Metric::Memory | Metric::Vram(_) | Metric::Commit => 100.0,
+        Metric::CpuPower | Metric::GpuPower | Metric::Power(_) => {
+            ((high * 1.10 / 10.0).ceil() * 10.0).max(10.0)
+        }
+        _ => {
+            let y = (high * 1.1).max(1024.0);
+            // Rounded binary increments, two intermediate steps per octave.
+            let unit = 2f32.powi(y.log2().floor() as i32);
+            ((y / unit * 4.0).ceil() * 0.25) * unit
+        }
+    }
+}
+
+fn ordinate(r: Rect, value: f32, top: f32, invert: bool) -> f32 {
+    let intensity = (value / top).clamp(0.0, 1.0);
+    let h = (r.height() - 4.0) * intensity;
+    if invert {
+        r.top() + h + 1.5
+    } else {
+        r.bottom() - h - 1.5
+    }
+}
+fn x_pos(r: Rect, age: f32, seconds: f32) -> f32 {
+    // Leave offscreen points at their true position. Clamping two points to
+    // the same x bends the cubic and creates a vertical line at the left edge.
+    r.right() - 2.0 - (r.width() - 4.0) * age / seconds
+}
+fn age_at(r: Rect, x: f32, seconds: f32) -> f32 {
+    seconds * ((r.right() - 2.0 - x) / (r.width() - 4.0)).clamp(0.0, 1.0)
+}
+fn region(r: Rect, mirrored: bool, index: usize) -> Rect {
+    if !mirrored {
+        return r;
+    }
+    let mid = r.center().y.round();
+    if index == 0 {
+        r.with_max_y(mid)
+    } else {
+        r.with_min_y(mid)
+    }
+}
+
+/// The visible path represents measured intervals. Put a rate at the
+/// midpoint of its interval, with the newest plateau extending to Now.
+/// A temperature, power or memory reading uses its own timestamp.
+fn rate_metric(metric: Metric) -> bool {
+    matches!(
+        metric,
+        Metric::Cpu
+            | Metric::Gpu(_)
+            | Metric::Download
+            | Metric::Upload
+            | Metric::Read
+            | Metric::Write
+    )
+}
+
+fn display_age(metric: Metric, points: &[(f32, Option<f32>)], i: usize) -> f32 {
+    let end = points[i].0;
+    if i > 0 && rate_metric(metric) {
+        let delta = points[i - 1].0 - end;
+        if delta <= MAX_INTERVAL {
+            return end + delta * 0.5;
+        }
+    }
+    end
+}
+
+/// Both the mesh and pointer inspection use the same animated time axis.
+/// When a new observation arrives, older observations move left while the
+/// latest interval opens up from the right edge.
+struct Timeline<'a> {
+    trace: &'a Trace,
+    seconds: f32,
+    step: f32,
+    shift: f32,
+}
+
+impl<'a> Timeline<'a> {
+    fn new(trace: &'a Trace) -> Self {
+        let data = &trace.data;
+        let step = data
+            .points
+            .iter()
+            .rev()
+            .nth(1)
+            .map(|p| p.0)
+            .filter(|&dt| dt <= MAX_INTERVAL)
+            .unwrap_or_default();
+        let seconds = if step > 0.0 {
+            lerp(data.previous_seconds..=data.seconds, trace.tween)
+        } else {
+            data.seconds
+        };
+        Self {
+            trace,
+            seconds,
+            step,
+            shift: step * (1.0 - trace.tween),
+        }
+    }
+
+    fn age(&self, i: usize) -> f32 {
+        let points = &self.trace.data.points;
+        let mut age = display_age(self.trace.metric, points, i);
+        if i == 0 && rate_metric(self.trace.metric) {
+            age += self.trace.data.leading_step * 0.5;
+        }
+        if i + 1 == points.len() {
+            age * self.trace.tween
+        } else {
+            age - self.shift
+        }
+    }
+
+    /// At the beginning of a run a valid rate covers the whole interval
+    /// following a baseline. Do not extend it backwards over a sleep gap.
+    fn start_age(&self, i: usize) -> Option<f32> {
+        let points = &self.trace.data.points;
+        let prev = points.get(i.checked_sub(1)?)?.0;
+        (rate_metric(self.trace.metric) && prev - points[i].0 <= MAX_INTERVAL)
+            .then_some(prev - self.shift)
+    }
+
+    fn nearest(&self, age: f32, tolerance: f32) -> Option<usize> {
+        let points = &self.trace.data.points;
+        // Ages are decreasing. Only the two bracketing samples can own this
+        // location. Never jump over an unavailable sample to find a reading.
+        // A clip guard can land exactly on the left edge on the first frame.
+        // Keep it as a neighbour, never as the only candidate at that edge.
+        let first = usize::from(
+            points
+                .first()
+                .is_some_and(|p| p.0 > self.trace.data.seconds),
+        );
+        let (mut lo, mut hi) = (first, points.len());
+        while lo < hi {
+            let mid = (lo + hi) / 2;
+            if self.age(mid) > age {
+                lo = mid + 1;
+            } else {
+                hi = mid;
+            }
+        }
+        [lo.checked_sub(1), (lo < points.len()).then_some(lo)]
+            .into_iter()
+            .flatten()
+            .filter(|&i| {
+                let (at, value) = points[i];
+                let center = self.age(i);
+                if i < first || value.is_none() || !(0.0..=self.seconds).contains(&center) {
+                    return false;
+                }
+                // Snap as far as the connected neighbour in the cursor's
+                // direction. This adapts to 0.5–5 s cadences and changes of
+                // speed. Inside a gap only the endpoint marker is hittable.
+                if age > center {
+                    let left = if i > 0
+                        && points[i - 1].1.is_some()
+                        && points[i - 1].0 - at <= MAX_INTERVAL
+                    {
+                        self.age(i - 1)
+                    } else {
+                        self.start_age(i).unwrap_or(center)
+                    };
+                    age <= left + tolerance
+                } else {
+                    let right = match points.get(i + 1) {
+                        None => 0.0,
+                        Some((next, Some(_))) if at - next <= MAX_INTERVAL => self.age(i + 1),
+                        _ => center,
+                    };
+                    age >= right - tolerance
+                }
+            })
+            .min_by(|&a, &b| {
+                (self.age(a) - age)
+                    .abs()
+                    .total_cmp(&(self.age(b) - age).abs())
+            })
+    }
+}
+
+fn slope(a: Pos2, b: Pos2) -> f32 {
+    let dx = b.x - a.x;
+    if dx <= 0.0001 { 0.0 } else { (b.y - a.y) / dx }
+}
+fn tangent(a: f32, b: f32) -> f32 {
+    // Harmonic mean keeps both endpoint derivatives below twice the
+    // corresponding secant. A reversal is always a horizontal tangent.
+    if a * b <= 0.0 {
+        0.0
+    } else {
+        2.0 * a * b / (a + b)
+    }
+}
+fn cubic(a: Pos2, b: Pos2, left: f32, right: f32, t: f32) -> Pos2 {
+    let dx = b.x - a.x;
+    let u = 1.0 - t;
+    let y = a.y + (b.y - a.y) * t * t * (3.0 - 2.0 * t) + dx * t * u * (left * u - right * t);
+    pos2(a.x + dx * t, y.clamp(a.y.min(b.y), a.y.max(b.y)))
+}
+
+/// For long histories draw each pixel column's low and high in time order.
+/// This retains single-sample spikes even at 1,800 points on a small chart.
+fn thin(points: &mut Vec<Pos2>, ppp: f32) {
+    if points.len() < 4 {
+        return;
+    }
+    let mut read = 0;
+    let mut write = 0;
+    while read < points.len() {
+        let column = (points[read].x * ppp).floor();
+        let (mut low, mut high) = (read, read);
+        let first = read;
+        read += 1;
+        while read < points.len() && (points[read].x * ppp).floor() == column {
+            if points[read].y < points[low].y {
+                low = read;
+            }
+            if points[read].y > points[high].y {
+                high = read;
+            }
+            read += 1;
+        }
+        let keep = [first, low.min(high), low.max(high), read - 1];
+        let mut last = usize::MAX;
+        for index in keep {
+            if last != index {
+                points[write] = points[index];
+                write += 1;
+                last = index;
+            }
+        }
+    }
+    points.truncate(write);
+}
+
+fn interpolate(samples: &[Pos2], curve: &mut Vec<Pos2>) {
+    curve.clear();
+    if samples.is_empty() {
+        return;
+    }
+    curve.push(samples[0]);
+    let mut left = 0.0;
+    for (i, pair) in samples.windows(2).enumerate() {
+        let (a, b) = (pair[0], pair[1]);
+        let dx = b.x - a.x;
+        let right = samples
+            .get(i + 2)
+            .map_or(0.0, |&c| tangent(slope(a, b), slope(b, c)));
+        if dx > 1.3 && (a.y - b.y).abs() > 0.25 {
+            // Resolve steep corners at subpixel scale. Do not oversample
+            // flat lines or intervals already smaller than a screen pixel.
+            let steps = ((dx * 0.38 + (a.y - b.y).abs().sqrt() * 0.7).ceil() as usize).clamp(3, 36);
+            for j in 1..steps {
+                curve.push(cubic(a, b, left, right, j as f32 / steps as f32));
+            }
+        }
+        curve.push(b);
+        left = right;
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct Plot {
+    area: Rect,
+    scale: f32,
+    previous_scale: f32,
+    ppp: f32,
+    invert: bool,
+    filled: bool,
+    color: Color32,
+}
+
+impl Plot {
+    fn position(self, timeline: &Timeline<'_>, i: usize, value: f32) -> Pos2 {
+        let t = timeline.trace;
+        let points = &t.data.points;
+        let normalized = |v: f32| {
+            if self.previous_scale == self.scale {
+                return v / self.scale;
+            }
+            let old = (v / self.previous_scale).min(1.0);
+            lerp(old..=v / self.scale, t.tween)
+        };
+        let shown = if i + 1 == points.len()
+            && timeline.step > 0.0
+            && let Some(prev) = points[i - 1].1
+        {
+            lerp(normalized(prev)..=value / self.scale, t.tween)
+        } else {
+            normalized(value)
+        };
+        pos2(
+            x_pos(self.area, timeline.age(i), timeline.seconds),
+            ordinate(self.area, shown, 1.0, self.invert),
+        )
+    }
+
+    fn run(self, samples: &mut Vec<Pos2>, curve: &mut Vec<Pos2>, mesh: &mut Mesh) {
+        if samples.is_empty() {
+            return;
+        }
+        if samples.len() == 1 {
+            mesh.add_colored_rect(
+                Rect::from_center_size(samples[0], vec2(3.0, 3.0)),
+                self.color,
+            );
+        } else {
+            if samples.len() > (self.area.width() * self.ppp * 2.0) as usize {
+                thin(samples, self.ppp);
+            }
+            interpolate(samples, curve);
+            let shade = |a: u8| {
+                Color32::from_rgba_unmultiplied(self.color.r(), self.color.g(), self.color.b(), a)
+            };
+            if self.filled {
+                let base = if self.invert {
+                    self.area.top()
+                } else {
+                    self.area.bottom()
+                };
+                let (light, dark) = (shade(73), shade(7));
+                mesh.reserve_vertices(curve.len() * 2);
+                mesh.reserve_triangles((curve.len() - 1) * 2);
+                for (i, &pt) in curve.iter().enumerate() {
+                    let n = mesh.vertices.len() as u32;
+                    mesh.colored_vertex(pt, light);
+                    mesh.colored_vertex(pos2(pt.x, base), dark);
+                    if i > 0 {
+                        mesh.add_triangle(n - 2, n - 1, n);
+                        mesh.add_triangle(n, n - 1, n + 1);
+                    }
+                }
+            }
+            let mut path = Path::default();
+            path.reserve(curve.len());
+            path.add_open_points(curve);
+            let width = if self.area.height() >= 140.0 {
+                2.15
+            } else {
+                1.72
+            };
+            let feather = 1.0 / self.ppp;
+            path.stroke_open(feather, &PathStroke::new(width + 2.5, shade(23)), mesh);
+            path.stroke_open(feather, &PathStroke::new(width, self.color), mesh);
+        }
+        samples.clear();
+    }
+
+    fn mesh(self, t: &Trace, first: usize) -> Mesh {
+        let points = &t.data.points;
+        let mut mesh = Mesh::default();
+        let mut samples = Vec::with_capacity(points.len() - first + 2);
+        let mut curve = Vec::with_capacity((points.len() - first).min(600) + 32);
+        let r = self.area;
+        let timeline = Timeline::new(t);
+        for (i, &(age, value)) in points.iter().enumerate().skip(first) {
+            let split = value.is_none() || (i > 0 && points[i - 1].0 - age > MAX_INTERVAL);
+            if split {
+                self.run(&mut samples, &mut curve, &mut mesh);
+            }
+            let Some(value) = value else { continue };
+            let latest = i + 1 == points.len();
+            let pt = self.position(&timeline, i, value);
+            if samples.is_empty()
+                && let Some(start) = timeline.start_age(i)
+            {
+                samples.push(pos2(x_pos(r, start, timeline.seconds), pt.y));
+            }
+            if samples.last().is_some_and(|p| (p.x - pt.x).abs() < 0.001) {
+                samples.pop();
+            }
+            samples.push(pt);
+            if latest && pt.x < r.right() - 2.05 {
+                samples.push(pos2(r.right() - 2.0, pt.y));
+            }
+        }
+        if let Some(&pt) = samples.last() {
+            self.run(&mut samples, &mut curve, &mut mesh);
+            let marker = Rect::from_center_size(pt, vec2(4.0, 4.0));
+            mesh.add_colored_rect(marker, self.color);
+            mesh.add_colored_rect(marker.shrink(1.0), BRIGHT);
+        }
+        mesh
+    }
+}
+
+#[derive(Clone)]
+struct Cached {
+    data: Arc<Series>,
+    plot: Plot,
+    geometry: Arc<Mesh>,
+}
+
+fn draw_trace(
+    ui: &Ui,
+    p: &Painter,
+    r: Rect,
+    t: &Trace,
+    top: f32,
+    invert: bool,
+    filled: bool,
+) -> Plot {
+    let p = p.with_clip_rect(r);
+    let id = ui.scope_id().with(("curve", t.metric, invert, filled));
+    let cache = ui.data(|d| d.get_temp::<Cached>(id));
+    let mut previous_scale = cache.as_ref().map_or(top, |c| c.plot.scale);
+    if let Some(c) = &cache
+        && Arc::ptr_eq(&c.data, &t.data)
+    {
+        previous_scale = c.plot.previous_scale;
+    }
+    let plot = Plot {
+        area: r,
+        scale: top,
+        previous_scale,
+        ppp: ui.ctx().pixels_per_point(),
+        invert,
+        filled,
+        color: t.color,
+    };
+    // When the axes are stable, translation is the only transformation
+    // to old observations. Tessellate them once per reading. Only the final
+    // few Hermite segments need fresh tangents on each animation frame.
+    let timeline = Timeline::new(t);
+    let animated = t.tween < 1.;
+    let slide = if animated
+        && previous_scale == top
+        && t.data.previous_seconds == t.data.seconds
+        && timeline.step > 0.
+    {
+        sliding_boundary(r, &timeline, plot.ppp)
+    } else {
+        None
+    };
+    if animated && slide.is_none() {
+        let mesh = plot.mesh(t, 0);
+        if !mesh.vertices.is_empty() {
+            p.add(mesh);
+        }
+        return plot;
+    }
+    let geometry = if let Some(c) = cache
+        && Arc::ptr_eq(&c.data, &t.data)
+        && c.plot == plot
+    {
+        c.geometry
+    } else {
+        let final_frame = Trace {
+            tween: 1.0,
+            ..t.clone()
+        };
+        let mesh = Arc::new(plot.mesh(&final_frame, 0));
+        ui.data_mut(|d| {
+            d.insert_temp(
+                id,
+                Cached {
+                    data: t.data.clone(),
+                    plot,
+                    geometry: mesh.clone(),
+                },
+            )
+        });
+        mesh
+    };
+    if let Some((seam, first)) = slide {
+        let drift = (r.width() - 4.) * timeline.shift / timeline.seconds;
+        let mut prefix = (*geometry).clone();
+        prefix.translate(vec2(drift, 0.0));
+        if !prefix.vertices.is_empty() {
+            p.with_clip_rect(r.with_max_x(seam)).add(prefix);
+        }
+        let tail = plot.mesh(t, first);
+        if !tail.vertices.is_empty() {
+            p.with_clip_rect(r.with_min_x(seam)).add(tail);
+        }
+    } else if !geometry.vertices.is_empty() {
+        p.add(Shape::Mesh(geometry));
+    }
+    plot
+}
+
+/// Split on a device pixel. Keep two guard samples and at least 4 points
+/// on both sides of the join, beyond the feathered edge of the stroke.
+fn sliding_boundary(area: Rect, timeline: &Timeline<'_>, ppp: f32) -> Option<(f32, usize)> {
+    let n = timeline.trace.data.points.len();
+    // Pixel reduction depends on the exact X coordinate of each sample.
+    // A translation could change the extrema retained near the join.
+    if n < 26 || n + 2 > (area.width() * ppp * 2.) as usize {
+        return None;
+    }
+    let pos = |i| x_pos(area, timeline.age(i), timeline.seconds);
+    let seam = ((pos(n - 4) - 5.) * ppp).floor() / ppp;
+    let mut first = n - 6;
+    while first > 2 && pos(first) > seam - 5. {
+        first -= 1;
+    }
+    (first > 3 && seam > area.left() + 12.).then_some((seam, first - 2))
+}
+
+pub fn graph(ui: &Ui, r: Rect, traces: &[Trace], mirrored: bool, axis: bool) {
+    if r.width() < 8.0 || r.height() < 8.0 || traces.is_empty() {
+        return;
+    }
+    let p = ui.painter().with_clip_rect(r);
+    let top = scale_max(traces);
+    let region_r = if axis {
+        r.with_max_y(r.bottom() - 20.0)
+    } else {
+        r
+    };
+    let g = region_r.shrink(1.0);
+    let rows = if g.height() > 110.0 { 5 } else { 3 };
+    let cols = (g.width() / 48.0).round().max(4.0) as usize;
+    fill(&p, region_r, INSET);
+    for i in 1..cols {
+        vline(
+            &p,
+            g.left() + g.width() * i as f32 / cols as f32,
+            g.top(),
+            g.height(),
+            rgb(0x17243a),
+        );
+    }
+    for i in 1..rows {
+        hline(
+            &p,
+            g.left(),
+            g.top() + g.height() * i as f32 / rows as f32,
+            g.width(),
+            rgb(0x1a2940),
+        );
+    }
+    if mirrored {
+        hline(&p, g.left(), g.center().y, g.width(), rgb(0x526884));
+    }
+    let secs = traces[0].data.seconds;
+    if axis {
+        left(
+            &p,
+            g.left(),
+            r.bottom() - 8.0,
+            format!("-{}", format::span(secs.round() as u64)),
+            mono(12.0),
+            MUTED,
+        );
+        right(&p, g.right(), r.bottom() - 8.0, "Now", mono(12.0), MUTED);
+    }
+    let inspect = ui.rect_contains_pointer(g);
+    let mut plots = Vec::new();
+    for (i, t) in traces.iter().enumerate() {
+        let plot = draw_trace(
+            ui,
+            &p,
+            region(g, mirrored, i),
+            t,
+            top,
+            mirrored && i == 1,
+            mirrored || i == 0,
+        );
+        if inspect {
+            plots.push(plot);
+        }
+    }
+    if traces.iter().all(|t| t.stats().count == 0) {
+        center(
+            &p,
+            g.center().x,
+            g.center().y,
+            "Waiting for data",
+            sans(12.5),
+            MUTED,
+        );
+        return;
+    }
+    if axis {
+        let label = match traces[0].metric {
+            Metric::Cpu | Metric::Gpu(_) | Metric::Memory | Metric::Vram(_) | Metric::Commit => {
+                format!("0–{top:.0}%")
+            }
+            Metric::Power(_) | Metric::CpuPower | Metric::GpuPower => format!("0–{top:.0} W"),
+            _ => {
+                let (n, u) = format::rate_parts(top as u64);
+                let n = if n.contains('.') {
+                    n.trim_end_matches('0').trim_end_matches('.')
+                } else {
+                    &n
+                };
+                format!("0–{n} {u}")
+            }
+        };
+        let font = mono(if g.width() < 190. { 11.0 } else { 12.0 });
+        if label.chars().count() as f32 * font.size * 0.61 + 74. <= g.width() {
+            center(&p, g.center().x, r.bottom() - 8., label, font, MUTED);
+        }
+    }
+    if !inspect {
+        return;
+    }
+    let Some(cursor) = ui.ctx().pointer_hover_pos() else {
+        return;
+    };
+    let Some((index, actual_age, x)) = traces.iter().find_map(|t| {
+        let timeline = Timeline::new(t);
+        let age = age_at(g, cursor.x, timeline.seconds);
+        let tolerance = (2.0 * timeline.seconds / (g.width() - 4.0)).min(0.25);
+        let i = timeline.nearest(age, tolerance)?;
+        Some((
+            i,
+            t.data.points[i].0,
+            x_pos(g, timeline.age(i), timeline.seconds),
+        ))
+    }) else {
+        return;
+    };
+    vline(&p, x, g.top(), g.height(), INK);
+    let mut values = Vec::with_capacity(traces.len());
+    for (plot, t) in plots.iter().zip(traces) {
+        let value = t.data.points.get(index).and_then(|p| p.1);
+        if let Some(v) = value {
+            // Mixed GPU charts put load at the interval midpoint and memory
+            // at the actual sample timestamp. Mark each on its own curve.
+            let pt = plot.position(&Timeline::new(t), index, v);
+            if g.contains(pt) {
+                fill(&p, rect(pt.x - 3.0, pt.y - 3.0, 7.0, 7.0), INSET);
+                fill(&p, rect(pt.x - 2.0, pt.y - 2.0, 5.0, 5.0), t.color);
+            }
+        }
+        values.push((t.name, t.color, format::metric(t.metric, value)));
+    }
+    Tooltip::always_open(
+        ui.ctx().clone(),
+        ui.layer_id(),
+        ui.scope_id().with(("plot", traces[0].metric)),
+        g,
+    )
+    .at_pointer()
+    .show(|ui| {
+        ui.label(
+            RichText::new(if actual_age < 0.1 {
+                "Latest sample".to_string()
+            } else {
+                format!("{actual_age:.1} s ago")
+            })
+            .font(sans(12.5))
+            .color(MUTED),
+        );
+        for (name, c, value) in values {
+            ui.label(
+                RichText::new(format!("{name}   {value}"))
+                    .font(mono(13.0))
+                    .color(c),
+            );
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_trace(
+        metric: Metric,
+        points: Vec<(f32, Option<f32>)>,
+        seconds: f32,
+        previous_seconds: f32,
+        tween: f32,
+    ) -> Trace {
+        Trace {
+            name: "test",
+            metric,
+            color: MINT,
+            tween,
+            data: Arc::new(Series {
+                points,
+                seconds,
+                previous_seconds,
+                ..Default::default()
+            }),
+        }
+    }
+
+    #[test]
+    fn scrolling_prefix_and_rebuilt_curve_agree_at_the_join() {
+        let area = rect(18., 20., 354., 74.);
+        for metric in [Metric::Memory, Metric::Upload] {
+            let points = (0..=120)
+                .rev()
+                .map(|i| (i as f32 * 0.5, Some((i * 37 % 105) as f32)))
+                .collect();
+            let mut trace = test_trace(metric, points, 60., 60., 1.);
+            let target = trace.clone();
+            let final_timeline = Timeline::new(&target);
+            for tween in [0., 0.25, 0.6, 0.92] {
+                trace.tween = tween;
+                let time = Timeline::new(&trace);
+                for ppp in [1., 1.5, 2.25] {
+                    let (seam, first) = sliding_boundary(area, &time, ppp).unwrap();
+                    assert_eq!((seam * ppp).round(), seam * ppp);
+                    assert!(x_pos(area, time.age(first + 2), time.seconds) < seam - 4.);
+                    assert!(x_pos(area, time.age(117), time.seconds) > seam + 4.);
+                    let plot = Plot {
+                        area,
+                        scale: 120.,
+                        previous_scale: 120.,
+                        ppp,
+                        invert: false,
+                        filled: true,
+                        color: MINT,
+                    };
+                    let drift = (area.width() - 4.) * time.shift / time.seconds;
+                    for (i, &(_, value)) in
+                        trace.data.points.iter().enumerate().take(118).skip(first)
+                    {
+                        let a = plot.position(&time, i, value.unwrap());
+                        let b = plot.position(&final_timeline, i, value.unwrap());
+                        assert!(
+                            (a.x - b.x - drift).abs() < 0.0001 && a.y == b.y,
+                            "{a:?} vs {b:?} {drift} {tween}"
+                        );
+                    }
+                }
+                assert!(sliding_boundary(area.with_max_x(48.), &time, 1.).is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn every_part_of_a_five_second_rate_interval_has_a_tooltip() {
+        let points = (0..=7)
+            .rev()
+            .map(|i| (i as f32 * 5.0, Some(i as f32)))
+            .collect();
+        let mut trace = test_trace(Metric::Cpu, points, 30.0, 30.0, 1.0);
+        let time = Timeline::new(&trace);
+        assert_eq!(time.nearest(4.99, 0.0), Some(7));
+        assert_eq!(time.nearest(5.01, 0.0), Some(6));
+        let area = rect(10.0, 10.0, 304.0, 80.0);
+        assert!(x_pos(area, time.age(0), time.seconds) < area.left());
+        assert!(x_pos(area, time.age(1), time.seconds) < area.left());
+        assert!(x_pos(area, time.age(0), time.seconds) < x_pos(area, time.age(1), time.seconds));
+        for tween in [0.0, 0.25, 0.5, 0.75, 1.0] {
+            trace.tween = tween;
+            let time = Timeline::new(&trace);
+            for i in 0..=600 {
+                let age = i as f32 / 20.0;
+                let hit = time.nearest(age, 0.0).unwrap();
+                assert!(time.age(hit) <= 30.0 && hit > 0);
+            }
+        }
+    }
+
+    #[test]
+    fn gaps_never_acquire_an_interpolated_reading() {
+        let points = vec![
+            (20.0, Some(1.0)),
+            (15.0, None),
+            (10.0, Some(2.0)),
+            (0.0, Some(3.0)),
+        ];
+        let trace = test_trace(Metric::Memory, points.clone(), 20.0, 10.0, 0.5);
+        let time = Timeline::new(&trace);
+        assert_eq!(time.seconds, 20.0);
+        for age in [19.0, 15.0, 11.0, 9.0, 4.0, 1.0] {
+            assert_eq!(time.nearest(age, 0.1), None);
+        }
+        assert_eq!(time.nearest(10.0, 0.1), Some(2));
+        let rate = test_trace(Metric::Read, points, 20.0, 10.0, 1.0);
+        let time = Timeline::new(&rate);
+        assert_eq!(time.nearest(14.0, 0.0), Some(2)); // known interval following baseline
+        assert_eq!(time.nearest(16.0, 0.0), None);
+        assert_eq!(time.nearest(5.0, 0.0), None);
+    }
+
+    #[test]
+    fn growing_window_keeps_the_previous_positions_and_hit_testing_in_sync() {
+        let values = |n| {
+            (0..=n)
+                .rev()
+                .map(|i| (i as f32 * 5.0, Some(50.0)))
+                .collect()
+        };
+        let old = test_trace(Metric::Read, values(2), 10.0, 5.0, 1.0);
+        let mut next = test_trace(Metric::Read, values(3), 15.0, 10.0, 0.0);
+        let old_time = Timeline::new(&old);
+        let start = Timeline::new(&next);
+        assert_eq!(old_time.seconds, start.seconds);
+        for i in 0..3 {
+            assert_eq!(old_time.age(i), start.age(i));
+        }
+        next.tween = 0.5;
+        let time = Timeline::new(&next);
+        assert_eq!(time.seconds, 12.5);
+        let area = rect(10.0, 10.0, 304.0, 80.0);
+        for i in 0..4 {
+            let x = x_pos(area, time.age(i), time.seconds);
+            let age = age_at(area, x, time.seconds);
+            assert_eq!(time.nearest(age, 0.01), Some(i));
+        }
+    }
+
+    #[test]
+    fn jitter_at_rollover_does_not_leave_a_hole_in_the_previous_frame() {
+        use crate::telemetry::Sample;
+        use std::time::{Duration, Instant};
+        for window in [30, 900] {
+            let mut history = History::default();
+            let mut sample = Sample::default();
+            sample.host.cpu_valid = true;
+            sample.host.memory.total = 100;
+            let at = Instant::now();
+            let last = window / 5;
+            for i in 0..=last {
+                history.push(at + Duration::from_millis(i * 5_002), &sample);
+            }
+            let previous = [Metric::Memory, Metric::Cpu]
+                .map(|metric| Trace::new(&history, window, "test", metric, MINT, 1.0));
+            history.push(at + Duration::from_millis((last + 1) * 5_002), &sample);
+            for old in previous {
+                let new = Trace::new(&history, window, "test", old.metric, MINT, 0.0);
+                let a = Timeline::new(&old);
+                let b = Timeline::new(&new);
+                assert_eq!(new.stats().count, last as usize);
+                assert_eq!(a.seconds, b.seconds);
+                assert!(b.age(0) >= b.seconds);
+                for i in 0..old.data.points.len() {
+                    assert!((a.age(i) - b.age(i)).abs() < 0.0002);
+                }
+                assert!(b.nearest(b.seconds, 0.0).is_some());
+            }
+        }
+    }
+
+    #[test]
+    fn curves_hit_every_peak_without_overshoot() {
+        let samples = [
+            pos2(0., 5.),
+            pos2(42., 8.),
+            pos2(49., 88.),
+            pos2(54., 89.),
+            pos2(100., 8.),
+            pos2(138., 8.),
+            pos2(175., 94.),
+        ];
+        let mut curve = vec![];
+        interpolate(&samples, &mut curve);
+        for pair in samples.windows(2) {
+            let (a, b) = (pair[0], pair[1]);
+            assert!(curve.contains(&a) && curve.contains(&b));
+            let mut previous = a.y;
+            for p in curve.iter().filter(|p| p.x >= a.x && p.x <= b.x) {
+                assert!((a.y.min(b.y)..=a.y.max(b.y)).contains(&p.y));
+                assert!((p.y - previous) * (b.y - a.y) >= -0.0001);
+                previous = p.y;
+            }
+        }
+    }
+    #[test]
+    fn rates_have_width_on_the_interval_that_just_ended() {
+        let points = [(5.0, Some(8.0)), (0.0, Some(100.0))];
+        assert_eq!(display_age(Metric::Read, &points, 1), 2.5);
+        assert_eq!(display_age(Metric::Upload, &points, 1), 2.5);
+        assert_eq!(display_age(Metric::Memory, &points, 1), 0.0);
+    }
+    #[test]
+    fn reduction_preserves_extrema_in_original_order() {
+        let mut dense: Vec<Pos2> = (0..250)
+            .map(|i| pos2(i as f32 / 100.0, (i * 17 % 91) as f32))
+            .collect();
+        dense[61].y = 1234.0;
+        dense[55].y = -1.0;
+        thin(&mut dense, 1.0);
+        assert!(dense.len() <= 12);
+        assert!(dense.windows(2).all(|p| p[0].x < p[1].x));
+        assert!(dense.iter().any(|p| p.y == 1234.0));
+        assert!(dense.iter().any(|p| p.y == -1.0));
+    }
+}
