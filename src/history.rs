@@ -5,12 +5,13 @@ use std::{
     cell::RefCell,
     collections::{HashMap, VecDeque},
     sync::Arc,
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 pub type AdapterId = (u64, u32);
-pub(crate) const MAX_INTERVAL: f32 = 7.5;
-const MAX_SECONDS: u64 = 900;
+const MAX_GAP: Duration = Duration::from_millis(7500);
+pub(crate) const MAX_INTERVAL: f32 = MAX_GAP.as_secs_f32();
+pub(crate) const MAX_SECONDS: u64 = 3600;
 // At 500 ms include both previous-frame endpoints, one clip guard and the
 // newest observation sliding in from the right.
 const MAX_RECORDS: usize = MAX_SECONDS as usize * 2 + 3;
@@ -122,7 +123,17 @@ pub struct History {
     // The timestamp alone positions the oldest retained rate at its midpoint.
     before_first: Option<Instant>,
     // Reuse filtered timestamps and weighted statistics across animation and input frames.
-    traces: RefCell<HashMap<(Metric, u64), Arc<Series>>>,
+    traces: RefCell<HashMap<(Metric, u64), TraceCache>>,
+}
+
+// The chart's mesh cache still owns the last frame during a new sample.
+// Alternate two buffers to reuse 7,200-point vectors without changing a
+// snapshot held by a chart. Drop unused metrics/windows on the next tick.
+#[derive(Default)]
+struct TraceCache {
+    current: Arc<Series>,
+    spare: Arc<Series>,
+    fresh: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -130,21 +141,23 @@ pub struct Stats {
     pub min: f32,
     pub max: f32,
     pub avg: f32,
-    weight: f32,
+    weight: f64,
+    weighted_sum: f64,
     pub count: usize,
 }
 
 impl Stats {
-    pub fn add(&mut self, v: f32, weight: f32) {
+    fn add(&mut self, v: f32, weight: f64) {
         self.min = if self.count == 0 { v } else { self.min.min(v) };
         self.max = self.max.max(v);
         self.count += 1;
         self.weight += weight;
-        if self.weight > 0.0 {
-            self.avg += (v - self.avg) * weight / self.weight;
+        self.weighted_sum += f64::from(v) * weight;
+        self.avg = if self.weight > 0.0 {
+            (self.weighted_sum / self.weight) as f32
         } else {
-            self.avg = v;
-        }
+            v
+        };
     }
 }
 
@@ -161,8 +174,14 @@ pub struct Series {
 }
 
 impl History {
+    fn invalidate(&mut self) {
+        self.traces
+            .get_mut()
+            .retain(|_, trace| std::mem::take(&mut trace.fresh));
+    }
+
     pub fn push(&mut self, at: Instant, data: &Sample) {
-        self.traces.get_mut().clear();
+        self.invalidate();
         self.records.push_back(Record::from_sample(at, data));
         self.trim(at);
     }
@@ -171,12 +190,24 @@ impl History {
         if incoming.records.is_empty() {
             return;
         }
-        self.traces.get_mut().clear();
+        self.invalidate();
         // A complete window may already have accumulated in the sampling
         // thread while the UI was hidden.
-        if incoming.before_first.is_some() {
-            self.records.clear();
+        if self.records.is_empty() || incoming.before_first.is_some() {
+            self.records = incoming.records;
             self.before_first = incoming.before_first;
+            return;
+        }
+        // A partial batch can still be thousands of samples. Make room
+        // before appending so waking the UI doesn't double the ring buffer.
+        let overflow = (self.records.len() + incoming.records.len()).saturating_sub(MAX_RECORDS);
+        if overflow > 0 {
+            let first = self
+                .records
+                .get(overflow)
+                .unwrap_or(&incoming.records[0])
+                .at;
+            self.discard_prefix(overflow, first);
         }
         self.records.append(&mut incoming.records);
         self.trim(self.records.back().unwrap().at);
@@ -184,35 +215,39 @@ impl History {
 
     fn trim(&mut self, end: Instant) {
         let remove = self
-            .draw_start(end, MAX_SECONDS as f32)
+            .draw_start(end, Duration::from_secs(MAX_SECONDS))
             .max(self.records.len().saturating_sub(MAX_RECORDS));
         if remove > 0 {
-            let prev = self.records[remove - 1].at;
-            let dt = self.records[remove].at.duration_since(prev).as_secs_f32();
-            self.before_first = (dt <= MAX_INTERVAL).then_some(prev);
-            self.records.drain(..remove);
+            self.discard_prefix(remove, self.records[remove].at);
         }
     }
 
-    fn draw_start(&self, end: Instant, window: f32) -> usize {
+    fn discard_prefix(&mut self, remove: usize, first: Instant) {
+        let prev = self.records[remove - 1].at;
+        self.before_first = (first.duration_since(prev) <= MAX_GAP).then_some(prev);
+        self.records.drain(..remove);
+    }
+
+    fn draw_start(&self, end: Instant, window: Duration) -> usize {
         // At tween=0 the left edge is still one sample interval farther back.
         // Keep the frame that is sliding out, plus one adjacent point. This
         // matters when 5 s polling jitter moves a sample just past a 30 s cut.
-        let age = |r: &Record| end.duration_since(r.at).as_secs_f32();
+        let age = |r: &Record| end.duration_since(r.at);
         let step = self
             .records
             .iter()
             .rev()
             .nth(1)
             .map(age)
-            .filter(|dt| *dt <= MAX_INTERVAL)
+            .filter(|&dt| dt <= MAX_GAP)
             .unwrap_or_default();
-        let first = self.records.partition_point(|r| age(r) >= window + step);
+        let edge = window + step;
+        let first = self.records.partition_point(|r| age(r) >= edge);
         let Some(i) = first.checked_sub(1) else {
             return 0;
         };
         if age(&self.records[i]) > window
-            && age(&self.records[i]) - age(&self.records[first]) > MAX_INTERVAL
+            && self.records[first].at.duration_since(self.records[i].at) > MAX_GAP
         {
             first
         } else {
@@ -230,14 +265,28 @@ impl History {
     }
 
     pub fn series(&self, metric: Metric, window: u64) -> Arc<Series> {
+        let window = window.clamp(5, MAX_SECONDS);
         let mut traces = self.traces.borrow_mut();
-        traces
-            .entry((metric, window))
-            .or_insert_with(|| Arc::new(self.build_series(metric, window)))
-            .clone()
+        let trace = traces.entry((metric, window)).or_default();
+        if !trace.fresh {
+            std::mem::swap(&mut trace.current, &mut trace.spare);
+            if let Some(series) = Arc::get_mut(&mut trace.current) {
+                let points = std::mem::take(&mut series.points);
+                *series = self.build_series(metric, window, points);
+            } else {
+                trace.current = Arc::new(self.build_series(metric, window, Vec::new()));
+            }
+            trace.fresh = true;
+        }
+        trace.current.clone()
     }
 
-    fn build_series(&self, metric: Metric, window: u64) -> Series {
+    fn build_series(
+        &self,
+        metric: Metric,
+        window: u64,
+        mut points: Vec<(f32, Option<f32>)>,
+    ) -> Series {
         let Some(end) = self.records.back().map(|r| r.at) else {
             return Series {
                 seconds: 5.0,
@@ -245,8 +294,10 @@ impl History {
                 ..Default::default()
             };
         };
-        let age = |r: &Record| end.duration_since(r.at).as_secs_f32();
-        let window = window.clamp(5, MAX_SECONDS) as f32;
+        // At one hour f32 rounds an observation just outside the window
+        // onto the boundary. Keep exact timestamps until drawing the trace.
+        let age = |r: &Record| end.duration_since(r.at);
+        let window = Duration::from_secs(window);
         let start = self.records.partition_point(|r| age(r) > window);
         let draw_start = self.draw_start(end, window);
         // A CPU zone and a die sensor can disagree even at the same instant.
@@ -271,8 +322,9 @@ impl History {
             .checked_sub(1)
             .map(|i| self.records[i].at)
             .or(self.before_first)
-            .map(|at| self.records[draw_start].at.duration_since(at).as_secs_f32())
-            .filter(|&dt| dt <= MAX_INTERVAL)
+            .map(|at| self.records[draw_start].at.duration_since(at))
+            .filter(|&dt| dt <= MAX_GAP)
+            .map(|dt| dt.as_secs_f32())
             .unwrap_or_default();
         // Start the plot at the first real observation, while retaining
         // the priming timestamp for interval weights.
@@ -283,35 +335,45 @@ impl History {
             .find(|r| r.memory.is_some() || r.cpu.is_some() || r.power.1.is_some())
             .unwrap_or_else(|| self.records.front().unwrap());
         // After trimming, retain the full span of the previous frame. Using
-        // just the oldest surviving sample can briefly shrink a 15 min plot.
+        // just the oldest surviving sample can briefly shrink a full plot.
         let span = self
             .before_first
-            .map_or_else(|| age(first), |at| end.duration_since(at).as_secs_f32());
-        let step = self.records.iter().rev().nth(1).map_or(0., age);
+            .map_or_else(|| age(first), |at| end.duration_since(at));
+        let step = self.records.iter().rev().nth(1).map_or(Duration::ZERO, age);
+        let visible =
+            |duration: Duration| duration.clamp(Duration::from_secs(5), window).as_secs_f32();
+        points.clear();
+        let needed = self.records.len() - draw_start;
+        if points.capacity() < needed {
+            points.reserve_exact(needed.next_power_of_two().min(MAX_RECORDS));
+        }
         let mut result = Series {
-            seconds: span.clamp(5.0, window),
-            previous_seconds: (span - step).clamp(5.0, window),
+            seconds: visible(span),
+            previous_seconds: visible(span.saturating_sub(step)),
             leading_step,
-            points: Vec::with_capacity(self.records.len() - draw_start),
+            points,
             ..Default::default()
         };
         for record in self.records.range(draw_start..start) {
-            result.points.push((age(record), reading(record)));
+            // Rounding must not make an off-screen guard a hover target.
+            let guard = age(record).as_secs_f32().max(result.seconds.next_up());
+            result.points.push((guard, reading(record)));
         }
         // Deltas describe the interval ending at a sample. Weight by elapsed
         // time (clipped to the visible range), excluding gaps such as sleep.
-        let mut previous = start.checked_sub(1).map(|i| age(&self.records[i]));
+        let mut previous = start.checked_sub(1).map(|i| self.records[i].at);
         for record in self.records.range(start..) {
             let seconds = age(record);
             let value = reading(record);
             let weight = previous
-                .filter(|last| last - seconds <= MAX_INTERVAL)
-                .map_or(0.0, |last| (last.min(window) - seconds).max(0.0));
-            previous = Some(seconds);
+                .map(|at| record.at.duration_since(at))
+                .filter(|&dt| dt <= MAX_GAP)
+                .map_or(0.0, |dt| dt.min(window - seconds).as_secs_f64());
+            previous = Some(record.at);
             if let Some(v) = value {
                 result.stats.add(v, weight);
             }
-            result.points.push((seconds, value));
+            result.points.push((seconds.as_secs_f32(), value));
         }
         result
     }
@@ -320,7 +382,176 @@ impl History {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Duration;
+    use crate::telemetry::gpu::GpuAdapter;
+
+    #[test]
+    fn half_second_history_covers_both_long_windows_and_every_metric() {
+        let mut s = Sample::default();
+        s.host.cpu_valid = true;
+        s.host.memory.used = 10;
+        s.host.memory.total = 40;
+        s.host.memory.commit_used = 12;
+        s.host.memory.commit_limit = 24;
+        s.host.network.valid = true;
+        s.host.network.down_bps = 100;
+        s.host.network.up_bps = 200;
+        s.host.disk.valid = true;
+        s.host.disk.read_bps = 300;
+        s.host.disk.write_bps = 400;
+        s.power.temp_source = Some("Die");
+        s.power.cpu_temp_c = Some(62.);
+        s.power.total_source = Some("PSU input");
+        s.gpu.adapters = vec![
+            GpuAdapter {
+                luid: 7,
+                dedicated: true,
+                usage_pct: Some(80.),
+                vram_used: Some(3),
+                vram_total: 4,
+                ..Default::default()
+            },
+            GpuAdapter {
+                luid: 7,
+                physical_index: 1,
+                usage_pct: Some(15.),
+                vram_used: Some(1),
+                vram_total: 8,
+                ..Default::default()
+            },
+        ];
+        let start = Instant::now();
+        let mut batch = History::default();
+        for n in 0..=7204 {
+            s.host.cpu_pct = match n {
+                0..=3 => 99., // Outside the hour, including the clip guard.
+                4..=3604 => 10.,
+                _ => 30.,
+            };
+            s.power.total_watts = (n % 4 == 0).then_some(110.);
+            s.power.cpu_watts = (n % 4 != 3).then_some(75.);
+            let board = s.gpu.adapters.iter_mut().find(|a| a.dedicated).unwrap();
+            board.power_w = (n % 4 != 2).then_some(30.);
+            s.gpu.adapters.swap(0, 1);
+            batch.push(start + Duration::from_millis(n * 500), &s);
+        }
+        let mut history = History::default();
+        history.push(start, &Sample::default());
+        history.append(batch);
+        assert_eq!(history.elapsed_seconds(), 3600);
+        assert!(history.records.len() <= MAX_RECORDS);
+        for window in [1800, 3600] {
+            let n = window as usize * 2;
+            let cpu = history.series(Metric::Cpu, window);
+            assert_eq!(cpu.stats.avg, if window == 1800 { 30. } else { 20. });
+            assert_eq!((cpu.stats.min, cpu.stats.max), (10., 30.));
+            assert_eq!(cpu.points.len(), n + 2);
+            assert_eq!(cpu.points[0].0, window as f32 + 0.5);
+            assert_eq!(cpu.leading_step, 0.5);
+            assert_eq!(cpu.previous_seconds, window as f32);
+            assert_eq!(cpu.seconds, window as f32);
+            for (metric, avg) in [
+                (Metric::CpuTemp, 62.),
+                (Metric::Memory, 25.),
+                (Metric::Commit, 50.),
+                (Metric::Gpu((7, 0)), 80.),
+                (Metric::Gpu((7, 1)), 15.),
+                (Metric::Vram((7, 0)), 75.),
+                (Metric::Vram((7, 1)), 12.5),
+                (Metric::Download, 100.),
+                (Metric::Upload, 200.),
+                (Metric::Read, 300.),
+                (Metric::Write, 400.),
+            ] {
+                let stats = history.series(metric, window).stats;
+                assert_eq!(
+                    (stats.avg, stats.count, stats.weight),
+                    (avg, n + 1, window as f64),
+                    "{metric:?}"
+                );
+            }
+            for (metric, watts, count) in [
+                (Metric::Power(Rail::System), 110., n / 4 + 1),
+                (Metric::Power(Rail::Components), 105., n / 4),
+                (Metric::Power(Rail::Package), 75., n / 4),
+                (Metric::Power(Rail::Graphics), 30., n / 4),
+                (Metric::CpuPower, 75., 3 * n / 4 + 1),
+                (Metric::GpuPower, 30., 3 * n / 4 + 1),
+                (Metric::Power(Rail::Unavailable), 0., 0),
+                (Metric::Gpu((8, 0)), 0., 0),
+            ] {
+                let stats = history.series(metric, window).stats;
+                assert_eq!((stats.avg, stats.count), (watts, count), "{metric:?}");
+            }
+        }
+        assert!(Arc::ptr_eq(
+            &history.series(Metric::Cpu, u64::MAX),
+            &history.series(Metric::Cpu, MAX_SECONDS)
+        ));
+    }
+
+    #[test]
+    fn jitter_at_the_cutoff_does_not_count_the_guard_or_average_across_sleep() {
+        let t = Instant::now();
+        for window in [1800, 3600] {
+            let end = t + Duration::from_secs(window) + Duration::from_micros(20);
+            let mut history = History::default();
+            let mut s = Sample::default();
+            for (at, value) in [
+                (t, Some(999.)),
+                (t + Duration::from_millis(500), Some(10.)),
+                (end - Duration::from_secs(3), Some(15.)),
+                (end - Duration::from_secs(2), None),
+                (end, Some(30.)),
+            ] {
+                s.power.cpu_watts = value;
+                history.push(at, &s);
+            }
+            let series = history.series(Metric::CpuPower, window);
+            assert_eq!((series.stats.count, series.stats.max), (3, 30.));
+            assert_eq!(series.points[0].1, Some(999.));
+            assert!(series.points[0].0 > series.seconds);
+            assert_eq!(series.points[3].1, None);
+            assert!((series.stats.weight - 2.49998).abs() < 1e-9);
+            assert!((series.stats.avg - 26.000128).abs() < 0.00001);
+        }
+    }
+
+    #[test]
+    fn full_hour_reuses_buffers_while_the_renderer_holds_its_last_snapshot() {
+        let t = Instant::now();
+        let at = |n: u64| t + Duration::from_millis(n * 500);
+        let mut s = Sample::default();
+        s.host.cpu_valid = true;
+        let mut h = History::default();
+        for n in 0..=7202 {
+            h.push(at(n), &s);
+        }
+        let capacity = h.records.capacity();
+        let mut batch = History::default();
+        for n in 7203..=10802 {
+            batch.push(at(n), &s);
+        }
+        h.append(batch);
+        assert_eq!(h.records.capacity(), capacity);
+        let first = h.series(Metric::Cpu, MAX_SECONDS);
+        assert_eq!(first.stats.weight, 3600.);
+        let buffer = first.points.as_ptr();
+        s.host.cpu_pct = 50.;
+        h.push(at(10803), &s);
+        let second = h.series(Metric::Cpu, MAX_SECONDS);
+        drop(first);
+        for n in 10804..=10805 {
+            s.host.cpu_pct = 75.;
+            h.push(at(n), &s);
+            let current = h.series(Metric::Cpu, MAX_SECONDS);
+            if n == 10804 {
+                assert_eq!(buffer, current.points.as_ptr());
+            }
+            assert_eq!(current.points.last(), Some(&(0., Some(75.))));
+            assert_eq!(second.points.last(), Some(&(0., Some(50.))));
+        }
+    }
+
     #[test]
     fn temperature_and_system_charts_preserve_gaps_and_separate_sources() {
         let mut data = Sample::default();
@@ -368,7 +599,7 @@ mod tests {
             history.series(Metric::Power(Rail::System), 60).stats.count,
             0
         );
-        history.push(t + Duration::from_secs(1_000), &data);
+        history.push(t + Duration::from_secs(MAX_SECONDS + 100), &data);
         assert_eq!(history.records.len(), 1);
     }
 
@@ -413,21 +644,24 @@ mod tests {
         let mut h = History::default();
         let mut sample = Sample::default();
         sample.host.cpu_valid = true;
-        for offset in (0..=910).step_by(5).chain([911]) {
+        for offset in (0..=MAX_SECONDS + 10).step_by(5).chain([MAX_SECONDS + 11]) {
             let mut incoming = History::default();
             incoming.push(t + Duration::from_secs(offset), &sample);
             h.append(incoming);
         }
-        let s = h.series(Metric::Cpu, 900);
-        assert_eq!(h.elapsed_seconds(), 900);
-        assert_eq!(s.seconds, 900.0);
-        assert_eq!(s.previous_seconds, 900.0);
+        let s = h.series(Metric::Cpu, MAX_SECONDS);
+        assert_eq!(h.elapsed_seconds(), MAX_SECONDS);
+        assert_eq!(s.seconds, MAX_SECONDS as f32);
+        assert_eq!(s.previous_seconds, MAX_SECONDS as f32);
         assert_eq!(s.leading_step, 5.0);
-        assert_eq!(s.points[0].0, 901.0);
-        assert_eq!(s.points[1].0, 896.0);
+        assert_eq!(s.points[0].0, MAX_SECONDS as f32 + 1.);
+        assert_eq!(s.points[1].0, MAX_SECONDS as f32 - 4.);
         assert_eq!(s.stats.count + 1, s.points.len());
-        assert_eq!(s.stats.weight, 900.0);
-        assert_eq!(s.points.iter().filter(|p| p.0 > 900.0).count(), 1);
+        assert_eq!(s.stats.weight, MAX_SECONDS as f64);
+        assert_eq!(
+            s.points.iter().filter(|p| p.0 > MAX_SECONDS as f32).count(),
+            1
+        );
     }
 
     #[test]

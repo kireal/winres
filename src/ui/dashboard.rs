@@ -159,8 +159,63 @@ impl Dashboard<'_> {
         let inner = r.shrink(margin);
         let top = r.top() + if r.height() < 145.0 { 20.0 } else { 25.0 };
         let x = inner.left();
-        glyph.paint(&p, pos2(x + 11.0, top), 24.0, accent);
-        let header = left(&p, x + 32.0, top, title, pixel(25.0), BRIGHT);
+        let bottom = matches!(
+            kind,
+            Instrument::Power | Instrument::Network | Instrument::Disk
+        );
+        let small = bottom && r.width() < 300.;
+        let mark = if bottom && hovered {
+            Glyph::Expand
+        } else {
+            glyph
+        };
+        mark.paint(
+            &p,
+            pos2(x + 11.0, top),
+            if bottom && hovered { 15. } else { 24. },
+            accent,
+        );
+        let header = left(
+            &p,
+            x + if small { 28. } else { 32. },
+            top,
+            title,
+            pixel(if small { 22. } else { 25. }),
+            BRIGHT,
+        );
+        let body = Rect::from_min_max(
+            pos2(inner.left(), top + 18.0),
+            pos2(inner.right(), r.bottom() - 13.0),
+        );
+        if bottom {
+            // Meter values occupy the title row. Keep the charts aligned at
+            // both edges, independent of the current units or digit count.
+            let row = Rect::from_min_max(
+                pos2(header.right() + if small { 5. } else { 10. }, top - 17.),
+                pos2(inner.right(), top + 17.),
+            );
+            let plot = body.shrink2(vec2(0., 3.));
+            if kind == Instrument::Power {
+                self.power(ui, row, plot);
+            } else {
+                self.transfer(ui, row, plot, kind);
+            }
+            let clicked = response.clicked();
+            if hovered && ui.rect_contains_pointer(r.with_max_y(body.top())) {
+                let source = self.subtitle(kind);
+                let subtitle = match kind {
+                    Instrument::Network => "Download / upload",
+                    Instrument::Disk => "Disk read / write",
+                    _ => "Power sources",
+                };
+                response.on_hover_text(if source.is_empty() {
+                    subtitle.into()
+                } else {
+                    format!("{subtitle}   ·   {source}")
+                });
+            }
+            return clicked;
+        }
         let name = self.subtitle(kind);
         let end = inner.right() - if hovered { 20.0 } else { 0.0 };
         fit(
@@ -179,16 +234,11 @@ impl Dashboard<'_> {
         if hovered {
             Glyph::Expand.paint(&p, pos2(inner.right() - 6.0, top), 11.0, accent);
         }
-        let body = Rect::from_min_max(
-            pos2(inner.left(), top + 18.0),
-            pos2(inner.right(), r.bottom() - 13.0),
-        );
         match kind {
             Instrument::Cpu => self.cpu(ui, body),
             Instrument::Gpu => self.gpu(ui, body),
             Instrument::Memory => self.memory(ui, body),
-            Instrument::Power => self.power(ui, body),
-            Instrument::Disk | Instrument::Network => self.transfer(ui, body, kind),
+            _ => unreachable!(),
         }
         response.clicked()
     }
@@ -459,14 +509,36 @@ impl Dashboard<'_> {
         );
     }
 
-    fn power(&self, ui: &Ui, r: Rect) {
+    fn power(&self, ui: &Ui, row: Rect, plot: Rect) {
         let p = ui.painter();
         let (scope, watts) = self.data.power_reading();
-        let x = r.left();
-        let y = r.top() + r.height() * 0.22;
-        let compact = r.width() < 345.0 || r.height() < 92.0;
-        let width = (r.width() * 0.35).clamp(128.0, 215.0).round();
-        reading(p, x, y, watts, "W", GOLD, if compact { 32.0 } else { 39.0 });
+        let y = row.center().y;
+        let stacked = row.width() < 385.;
+        let size = if stacked { 27. } else { 32. };
+        let end = reading(p, row.left(), y, watts, "W", GOLD, size);
+        let pitch = if stacked { 65. } else { 112. };
+        let split = row.right() - pitch * 2.;
+        let source = self.subtitle(Instrument::Power);
+        let room = split - end - 17.;
+        let font = sans(if stacked { 11.5 } else { 12.5 });
+        let name = if p
+            .layout_no_wrap(source.clone(), font.clone(), MUTED)
+            .size()
+            .x
+            <= room
+        {
+            &source
+        } else {
+            scope.label()
+        };
+        fit(
+            p,
+            rect(end + 7., y - 11., room, 22.),
+            name,
+            font,
+            MUTED,
+            false,
+        );
         for (i, (name, w, color)) in [
             ("CPU", self.data.power.cpu_watts, MINT),
             ("GPU", self.data.board_watts(), VIOLET),
@@ -474,99 +546,140 @@ impl Dashboard<'_> {
         .into_iter()
         .enumerate()
         {
-            let y = r.top() + r.height() * (0.59 + i as f32 * 0.27);
-            fill(p, rect(x, y - 3.0, 6.0, 6.0), color);
+            let x = split + i as f32 * pitch;
+            let title_y = y - if stacked { 7. } else { 0. };
+            fill(p, rect(x + 5., title_y - 3., 6., 6.), color);
             left(
                 p,
-                x + 12.0,
-                y,
+                x + 16.,
+                title_y,
                 name,
-                sans(if compact { 12.0 } else { 13.5 }),
-                MUTED,
+                sans(12.),
+                if stacked { color } else { MUTED },
             );
-            right(
-                p,
-                x + width - 15.0,
-                y,
-                fmt::watts(w),
-                mono(if compact { 12.0 } else { 13.5 }),
-                INK,
-            );
+            let amount = fmt::watts(w);
+            let width = if stacked { pitch - 3. } else { pitch - 46. };
+            let font = mono(13_f32.min(width / (amount.len() as f32 * 0.61)));
+            if stacked {
+                left(p, x + 5., y + 8., amount, font, INK);
+            } else {
+                right(p, x + pitch - 8., y, amount, font, INK);
+            }
         }
-        let plot = r.with_min_x(x + width).shrink2(vec2(0.0, 4.0));
         graph(
             ui,
             plot,
             &[self.trace(scope.label(), Metric::Power(scope), GOLD)],
             false,
-            !compact,
+            plot.height() >= 88.,
         );
     }
 
-    fn transfer(&self, ui: &Ui, r: Rect, kind: Instrument) {
+    fn transfer(&self, ui: &Ui, row: Rect, plot: Rect, kind: Instrument) {
         let p = ui.painter();
         let h = &self.data.host;
-        let values = if kind == Instrument::Network {
-            [
-                ("Down", Metric::Download, h.network.down_bps, CYAN),
-                ("Up", Metric::Upload, h.network.up_bps, PINK),
-            ]
+        let network = kind == Instrument::Network;
+        let (values, valid) = if network {
+            (
+                [
+                    ("Down", Metric::Download, h.network.down_bps, CYAN),
+                    ("Up", Metric::Upload, h.network.up_bps, PINK),
+                ],
+                h.network.valid,
+            )
         } else {
-            [
-                ("Read", Metric::Read, h.disk.read_bps, CORAL),
-                ("Write", Metric::Write, h.disk.write_bps, GOLD),
-            ]
+            (
+                [
+                    ("Read", Metric::Read, h.disk.read_bps, CORAL),
+                    ("Write", Metric::Write, h.disk.write_bps, GOLD),
+                ],
+                h.disk.valid,
+            )
         };
-        let width = (r.width() * 0.365).clamp(110.0, 178.0).round();
-        let compact = r.height() < 92.0;
+        let pitch = row.width() * 0.5;
+        let stacked = pitch < 91.;
+        let wide = pitch >= 115.;
+        let y = row.center().y;
+        // Center a stable pair of rate columns even as units change.
         let plots = values.map(|(name, id, _, c)| self.trace(name, id, c));
         for (i, (label, _, bytes, color)) in values.into_iter().enumerate() {
-            let y = r.top() + r.height() * (0.25 + 0.5 * i as f32);
-            let x = r.left();
-            let arrow = if i == 0 { Glyph::Down } else { Glyph::Up };
-            arrow.paint(
-                p,
-                pos2(x + 6.0, y - if compact { 8.0 } else { 11.0 }),
-                12.0,
-                color,
-            );
-            left(
-                p,
-                x + 17.0,
-                y - if compact { 8.0 } else { 11.0 },
-                label,
-                sans(12.5),
-                MUTED,
-            );
-            let valid = if kind == Instrument::Network {
-                h.network.valid
-            } else {
-                h.disk.valid
-            };
+            let end = row.left() + (i + 1) as f32 * pitch - if i == 0 { 5. } else { 0. };
+            let x = row.left() + i as f32 * pitch + if i == 0 { 0. } else { 5. };
             let (value, units) = if valid {
                 fmt::rate_parts(bytes)
             } else {
                 (fmt::DASH.into(), "")
             };
-            let y = y + if compact { 8.0 } else { 10.0 };
-            let number = left(
+            let unit_font = mono(if stacked {
+                10.5
+            } else if pitch >= 128. {
+                12.5
+            } else {
+                11.5
+            });
+            let val_y = if stacked { y - 5.5 } else { y };
+            let unit_w = if stacked || units.is_empty() {
+                0.
+            } else {
+                p.layout_no_wrap(units.into(), unit_font.clone(), INK)
+                    .size()
+                    .x
+                    + 4.
+            };
+            let left_width = if wide { 37. } else { 16. };
+            let font = pixel(if stacked {
+                22.
+            } else if pitch >= 128. {
+                28.
+            } else {
+                25.
+            });
+            let natural = p
+                .layout_no_wrap(value.clone(), font.clone(), color)
+                .size()
+                .x;
+            let space = (end - x - unit_w - left_width).max(12.);
+            let scale = (space / natural.max(1.)).min(1.);
+            let number = right(
                 p,
-                x,
-                y,
+                end - unit_w,
+                val_y,
                 value,
-                pixel(if compact { 24.0 } else { 30.0 }),
+                pixel(font.size * scale),
                 color,
             );
-            let unit_x = number.right() + 6.0;
-            left(p, unit_x, y + 2.0, units, mono(12.0), INK);
+            if wide {
+                right(
+                    p,
+                    number.left() - 5.,
+                    val_y,
+                    label,
+                    sans(12.),
+                    if valid { INK } else { MUTED },
+                );
+            } else if network {
+                let arrow = if i == 0 { Glyph::Down } else { Glyph::Up };
+                arrow.paint(p, pos2(number.left() - 9., val_y), 12., color);
+            } else {
+                right(
+                    p,
+                    number.left() - 5.,
+                    val_y,
+                    if i == 0 { "R" } else { "W" },
+                    mono(12.),
+                    color,
+                );
+            }
+            right(
+                p,
+                end,
+                if stacked { y + 9. } else { y + 1. },
+                units,
+                unit_font,
+                INK,
+            );
         }
-        graph(
-            ui,
-            r.with_min_x(r.left() + width).shrink2(vec2(0.0, 4.0)),
-            &plots,
-            true,
-            !compact,
-        );
+        graph(ui, plot, &plots, true, plot.height() >= 88.);
     }
 }
 

@@ -39,6 +39,8 @@ Run `cargo test --locked live_container -- --ignored --nocapture --test-threads=
 
 ## How Byte decides what to say
 
+Byte handles Docker and WSL questions separately. It uses the latest container snapshot while that list is open, with a separate CPU leader per engine. A request for a past interval includes a reminder that container history is unavailable. The question leaves the host interval unchanged.
+
 The journal is bounded by time and count. It stores compact readings and the leading process names for selected counters. Its maximum size is 7,204 entries, including boundary samples. It does not collect process command lines, document names or network destinations.
 
 - A busy period needs at least 20 consecutive seconds at 80% CPU, 85% GPU, 85% RAM or 90% VRAM. Byte reports the longest qualifying run for each metric.
@@ -51,6 +53,8 @@ The journal is bounded by time and count. It stores compact readings and the lea
 ## Rendering and verification
 
 The native window uses eframe with the glow OpenGL renderer. Rust prepares chart geometry, UI and text on the CPU. The graphics driver paints the resulting meshes. The sampler runs independently of frame rate. Windows GPU counters, optional GPU hardware sensors and power meters run on separate workers. They share a deadline of 900 ms at startup and 180 ms on later samples. The counter snapshot survives optional sensor timeouts. Late replies are discarded, and each worker accepts at most one request at a time. The UI takes the latest snapshot while retaining history. The process list renders only visible rows. Chart movement is limited to a short transition after a reading. Dense curves retain local high and low values. Hover inspection uses the same time axis as the drawn curve.
+
+The chart history holds a rolling hour with at most 7,203 samples, including guards for motion. At the fastest interval the plot can contain 7,201 observations. Two reusable buffers per active trace let the UI keep the previous snapshot while preparing the next. The renderer keeps local highs and lows in time order within each device pixel, preserves gaps and uses the original samples for statistics.
 
 The in-memory benchmark uses synthetic readings for 620 processes, 32 logical processors and a GPU, with Byte open. It measures CPU-side layout and tessellation at 1760×930 and 3840×2160. It excludes sampling, OS window handling, the graphics driver and presentation. Run it on the target machine to compare changes under a similar background load.
 
@@ -80,3 +84,5 @@ On the development PC, a Ryzen 9 9950X3D with 32 logical processors running Wind
 | 3840 × 2160 | 15 minutes | 1.54 ms | 3.11 ms |
 
 In a live-counter test of v0.1.0 on this machine at 1760 × 930, the test process used 0.3438 CPU seconds in 20.02 seconds with smooth updates and Byte active. That is 0.054% of the total capacity of 32 logical processors. It prepared 161 frames, collected 20 samples and ended with 530 processes in the table. With motion disabled the next 12.03 seconds used 0.2500 CPU seconds (0.065% of total capacity) for 12 frames and 12 samples. These short tests exclude startup and native window presentation. They measure different workloads and do not establish a precise difference between motion settings.
+
+For v0.2.0, a separate run with all 7,201 in-window samples and motion enabled measured median frame preparation of 1.50 ms at 1760 × 930 and 2.08 ms at 3840 × 2160. The 95th percentiles were 2.53 ms and 3.50 ms respectively. In the live test with the default one-minute graph range, motion and Byte, the process used 0.3906 CPU seconds in 20.02 seconds, or 0.061% of this machine's total CPU capacity. This was a headless dashboard test. It excludes OpenGL presentation and external Docker and WSL processes. Performance varies with hardware, workload, driver and process count.

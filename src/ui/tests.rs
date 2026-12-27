@@ -240,6 +240,61 @@ fn container_shortcuts_are_scoped_and_leave_process_state_intact() {
 }
 
 #[test]
+fn all_instrument_headers_settings_and_footer_accept_half_hour_and_hour_clicks() {
+    let (ctx, mut app) = fixture();
+    app.byte.enabled = false;
+    let size = vec2(1180., 766.);
+    populate(&mut app, 64);
+    let mut gpu = app.sample.gpu.adapters[0].clone();
+    gpu.name = "Additional adapter with an unusually long display name".into();
+    gpu.luid += 1;
+    app.sample.gpu.adapters.push(gpu);
+    for dialog in Instrument::ALL
+        .into_iter()
+        .map(|k| Some(Dialog::Instrument(k)))
+        .chain([Some(Dialog::Settings), None])
+    {
+        app.dialog = dialog.clone();
+        let _ = render(&ctx, &mut app, size, vec![]);
+        let _ = render(&ctx, &mut app, size, vec![]);
+        for (label, seconds) in [("30m", 1800), ("1h", 3600)] {
+            let out = render(&ctx, &mut app, size, vec![]);
+            let pos = out
+                .shapes
+                .iter()
+                .find_map(|shape| {
+                    let Shape::Text(text) = &shape.shape else {
+                        return None;
+                    };
+                    let center = text.pos + text.galley.size() * 0.5;
+                    (text.galley.text() == label && (center.y < size.y * 0.5) == dialog.is_some())
+                        .then_some(center)
+                })
+                .unwrap_or_else(|| panic!("Missing range {label} in {dialog:?}"));
+            for pressed in [true, false] {
+                let _ = render(
+                    &ctx,
+                    &mut app,
+                    size,
+                    vec![
+                        Event::PointerMoved(pos),
+                        Event::PointerButton {
+                            pos,
+                            button: PointerButton::Primary,
+                            pressed,
+                            modifiers: Modifiers::NONE,
+                        },
+                    ],
+                );
+            }
+            assert_eq!(app.window, seconds, "Could not click {label} in {dialog:?}");
+            assert_eq!(app.dialog, dialog);
+            assert_eq!(app.byte.window, 900);
+        }
+    }
+}
+
+#[test]
 fn all_dialogs_and_empty_frames_generate_finite_geometry() {
     let (ctx, mut app) = fixture();
     for size in [vec2(960., 630.), vec2(1350., 790.), vec2(1760., 930.)] {
@@ -299,7 +354,7 @@ fn privacy_mask_preserves_gpu_and_power_totals() {
 #[ignore = "Run optimized with --ignored --nocapture to measure CPU-side UI work"]
 fn measure_dashboard_frames() {
     let (ctx, mut app) = fixture();
-    populate(&mut app, 1804);
+    populate(&mut app, 7204);
     for (w, h) in [(1760., 930.), (3840., 2160.)] {
         let physical = vec2(w, h);
         let scale = display_scale(physical);
@@ -309,7 +364,15 @@ fn measure_dashboard_frames() {
             let measured = physical / ctx.zoom_factor();
             let _ = render(&ctx, &mut app, measured, vec![]);
         }
-        for (seconds, animate) in [(60, false), (60, true), (900, false), (900, true)] {
+        for (seconds, animate) in [
+            (60, false),
+            (60, true),
+            (900, false),
+            (900, true),
+            (1800, true),
+            (3600, false),
+            (3600, true),
+        ] {
             app.window = seconds;
             app.motion = animate;
             let mut time = vec![];
@@ -483,4 +546,85 @@ fn live_container_view() {
     app.schedule.paused = true;
     app.logic(&ctx, &mut frame);
     assert!(app.container_feed.loading());
+}
+
+#[test]
+fn bottom_charts_use_the_panel_width_and_header_values_do_not_collide() {
+    let (ctx, mut app) = fixture();
+    populate(&mut app, 60);
+    app.sample.power.cpu_watts = Some(153.7);
+    app.sample.gpu.adapters[0].power_w = Some(528.6);
+    app.sample.host.network.down_bps = (1 << 30) - 1;
+    app.sample.host.network.up_bps = 103 << 20;
+    app.sample.host.disk.read_bps = 1023 << 20;
+    app.sample.host.disk.write_bps = 12 << 30;
+    for width in [913., 940., 975., 1120., 1240., 1394., 1500., 1720., 2060.] {
+        let size = vec2(width, 329.);
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
+            ..Default::default()
+        };
+        let mut result = ctx.run_ui(input, |ui| {
+            app.dashboard()
+                .show(ui, Rect::from_min_size(Pos2::ZERO, size), 190., 9.);
+        });
+        result.textures_delta.clear();
+        let mut plots = vec![];
+        let mut labels = vec![];
+        for item in result.shapes {
+            match item.shape {
+                Shape::Rect(rect) if rect.fill == INSET && rect.rect.top() >= 235. => {
+                    plots.push(rect.rect)
+                }
+                Shape::Text(text)
+                    if (201.0..236.0).contains(&text.pos.y) && !text.galley.text().is_empty() =>
+                {
+                    let r = Rect::from_min_size(text.pos, text.galley.size());
+                    assert!(
+                        r.left() >= 0. && r.right() <= width,
+                        "{} clipped at {width}",
+                        text.galley.text()
+                    );
+                    for (other, name) in &labels {
+                        assert!(
+                            !r.shrink2(vec2(0.6, 3.)).intersects(*other),
+                            "{name} and {} overlap at {width}",
+                            text.galley.text()
+                        );
+                    }
+                    labels.push((r.shrink2(vec2(0.6, 3.)), text.galley.text().to_owned()));
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(plots.len(), 3);
+        assert!(
+            labels.iter().any(|(_, s)| s == "CPU + GPU"),
+            "Power scope missing at {width}"
+        );
+        let total: f32 = plots.iter().map(Rect::width).sum();
+        assert!(total >= width - 115., "Lost plot width at {width}");
+        assert!(
+            plots
+                .iter()
+                .all(|p| p.top() == plots[0].top() && p.bottom() == plots[0].bottom())
+        );
+    }
+}
+
+#[test]
+fn changing_to_processes_while_paused_clears_the_container_snapshot() {
+    let (ctx, mut app) = fixture();
+    app.containers.set(vec![crate::containers::Engine {
+        rows: vec![crate::containers::Container::default()],
+        ..Default::default()
+    }]);
+    app.schedule.paused = true;
+    app.table.containers = true;
+    let mut frame = eframe::Frame::_new_kittest();
+    app.logic(&ctx, &mut frame);
+    assert_eq!(app.containers.snapshot_counts(), (1, 0));
+    app.table.containers = false;
+    app.logic(&ctx, &mut frame);
+    assert_eq!(app.containers.snapshot_counts(), (0, 0));
 }

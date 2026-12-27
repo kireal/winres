@@ -32,7 +32,8 @@ use table::Table;
 const LOGO: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/mascot.rgba"));
 const SKYLINE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/skyline.rgba"));
 const CADENCES: [u64; 4] = [500, 1000, 2000, 5000];
-const WINDOWS: [u64; 4] = [30, 60, 300, 900];
+const WINDOWS: [u64; 6] = [30, 60, 300, 900, 1800, crate::history::MAX_SECONDS];
+const RANGE_WIDTH: f32 = WINDOWS.len() as f32 * 45.;
 
 pub fn window_icon() -> IconData {
     IconData {
@@ -554,6 +555,16 @@ impl App {
         }
     }
 
+    fn history_picker(&mut self, ui: &Ui, r: Rect, id: &str) {
+        let pitch = r.width() / WINDOWS.len() as f32;
+        for (i, seconds) in WINDOWS.into_iter().enumerate() {
+            let cell = rect(r.left() + pitch * i as f32, r.top(), pitch - 3., r.height());
+            if choice(ui, cell, id, &format::span(seconds), self.window == seconds) {
+                self.window = seconds;
+            }
+        }
+    }
+
     fn footer(&mut self, ui: &Ui, r: Rect) {
         let p = ui.painter();
         let y = r.center().y;
@@ -583,6 +594,7 @@ impl App {
             ui.interact(sampling, ui.scope_id().with("duration"), Sense::hover())
                 .on_hover_text("Elapsed time to collect all counters, including driver calls.");
         }
+        let mut labels_end = x;
         if r.width() > 980.0 {
             let mut x = r.center().x - 137.0;
             for (key, label) in [
@@ -610,30 +622,25 @@ impl App {
                 }
                 x = end + 17.0;
             }
+            labels_end = x;
         }
-        let x = r.right() - 4.0 * 45.0;
+        let x = r.right() - RANGE_WIDTH;
+        let room = x - 10. - labels_end;
         let age = self.history.elapsed_seconds();
-        let caption = if age > 0 && age < self.window && r.width() >= 1090.0 {
+        let caption = if age > 0 && age < self.window && room > 114. {
+            let description = if room > 205. { "Graph history   " } else { "" };
             format!(
-                "Graph history   {} of {}",
+                "{description}{} of {}",
                 format::span(age),
                 format::span(self.window)
             )
-        } else {
+        } else if room >= 90.0 {
             String::from("Graph history")
+        } else {
+            String::from("History")
         };
         right(p, x - 10.0, y, caption, sans(13.0), MUTED);
-        for (i, seconds) in WINDOWS.into_iter().enumerate() {
-            if choice(
-                ui,
-                rect(x + 45.0 * i as f32, y - 14.0, 42.0, 28.0),
-                "duration",
-                &format::span(seconds),
-                seconds == self.window,
-            ) {
-                self.window = seconds;
-            }
-        }
+        self.history_picker(ui, rect(x, y - 14., RANGE_WIDTH, 28.), "duration");
     }
 
     fn transition(&self, ctx: &egui::Context) -> f32 {
@@ -719,12 +726,19 @@ impl eframe::App for App {
         let active = self.table.containers
             && !self.schedule.paused
             && (self.capture.is_some() || ctx.input(|i| i.viewport().visible() != Some(false)));
+        if !self.table.containers || (!active && !self.schedule.paused) {
+            // A pause preserves only a snapshot of the open view. Never
+            // present readings from an earlier visit as the current list.
+            self.containers.clear_snapshot();
+            self.byte.set_containers(None);
+        }
         if let Some(engines) = self.container_feed.poll(
             ctx,
             active && self.last_read.is_some(),
             self.wsl_running,
             self.private,
         ) {
+            self.byte.set_containers(Some(&engines));
             self.containers.set(engines);
         }
         if self.schedule.paused {

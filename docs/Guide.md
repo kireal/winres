@@ -4,7 +4,7 @@
 
 Open **WinRes.exe** directly or extract the portable ZIP first. It runs as a standard user. The app embeds its fonts, artwork and icon. It uses the graphics driver’s OpenGL support for drawing. No service, account or AI runtime is needed.
 
-- **Click any panel** to expand it. Hover over a line to inspect the reading at that time. Use the GPU panel to select a device when several are present.
+- **Click any panel** to expand it. Choose **30s**, **1m**, **5m**, **15m**, **30m** or **1h** in the panel header. Hover over a line to inspect the reading at that time. Use the GPU panel to select a device when several are present.
 - **Click a process** for its parent, age, thread count, power estimates and resource breakdown. Click a heading to sort, then click again to reverse. Unavailable readings sort last.
 - **Press C** or click **Containers** to switch between the process table and [running Docker containers](#containers).
 - **Press B** to show or hide Byte. A narrow window or full process list opens Byte in a floating panel. In the side panel, click the character or speech bubble to cycle through updates.
@@ -55,6 +55,8 @@ Press `C` or click **Containers** above the process list. Press `C` again to ret
 
 *Example with fictional containers and simulated readings.*
 
+Ask Byte **Which container leads CPU?**, **Docker memory** or **Which WSL container writes the most?** Byte compares the most recent readings within each engine. A paused view keeps its last snapshot. Leaving the view clears the container list and Byte’s summary. Container activity is excluded from the host history.
+
 - **WSL.** WinRes looks for Docker Engine in running distributions. The usual system Docker installation needs an active daemon, its local socket, the Docker CLI and permission for your normal WSL user to list containers. Linux CPU uses 100% per virtual CPU, so one container can exceed 100%. Memory excludes inactive file cache when reported. PIDs include threads. Resource counters require a supported cgroup v2 layout.
 - **Windows.** A running local Docker engine with a machine-wide Docker CLI can also supply containers. Docker Desktop can show Linux containers here. Windows container CPU uses a share of machine capacity. Docker rounds some numbers, particularly disk totals, so derived rates are approximate.
 - **Refresh.** The first sample identifies running containers. A second sample supplies rates. After that, WinRes waits five seconds between checks. Switching away, pausing or minimizing stops new checks. A distro without a running daemon is rechecked at most once per minute while the view is open. Polling may keep a running distro active.
@@ -91,7 +93,7 @@ Other fields include `pid` and `read`. Byte units use powers of 1024. A filter o
 | `P` / `F11` | Always on top / fullscreen |
 | `F1` / `Esc` | Settings / back |
 
-The footer changes the chart window between 30 seconds, 1 minute, 5 minutes and 15 minutes. Byte’s longer analysis window is independent. WinRes saves changed display options on normal exit in `%LOCALAPPDATA%\WinRes\preferences.ini`. Delete this file with the app closed to restore the defaults.
+The footer, Settings and the six detail panels share one graph range. WinRes keeps up to an hour of readings in memory even when a short range is selected. The graph grows as readings arrive. Pausing or sleep can leave gaps. Byte’s analysis window is independent. WinRes saves changed display options on normal exit in `%LOCALAPPDATA%\WinRes\preferences.ini`. Delete this file with the app closed to restore the defaults.
 
 ## Reading the numbers
 
@@ -101,7 +103,7 @@ The footer changes the chart window between 30 seconds, 1 minute, 5 minutes and 
 
 **CPU, RAM and graphics.** CPU percentages use total logical processor capacity. The clock estimate combines a reference frequency with Windows processor performance readings. Core meters in the power view refer to physical cores when exposed by the hardware. Cached memory overlaps other memory categories. Process working sets and GPU allocations can include shared pages. GPU load follows the busiest reported engine. The process list accounts for all adapters. A slow hardware sensor can leave watts, clock or temperature blank. Windows GPU load, memory and process counters update independently.
 
-**Traffic and disk.** The dashboard distinguishes download from upload and reads from writes. Process network traffic combines both directions and Windows may charge some traffic to System. On Windows builds without recognized per-process disk and network counters, the table labels general I/O explicitly and leaves network unavailable. Physical disk throughput and bytes attributed to processes can differ due to caching. Capacity and free space refresh separately about every 30 seconds.
+**Traffic and disk.** Network and Disk I/O show their current rates beside the title. In a small window, the downward arrow means download and the upward arrow means upload. R means read and W means write. Hover over the heading to see interface or drive names. Process network traffic combines both directions and Windows may charge some traffic to System. On Windows builds without recognized per-process disk and network counters, the table labels general I/O explicitly and leaves network unavailable. Physical disk throughput and bytes attributed to processes can differ due to caching. Capacity and free space refresh separately about every 30 seconds.
 
 ## Launch options
 

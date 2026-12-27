@@ -191,6 +191,13 @@ impl View {
         }
     }
 
+    pub(super) fn clear_snapshot(&mut self) {
+        if !self.engines.is_empty() {
+            self.set(Vec::new());
+            self.reset_scroll = true;
+        }
+    }
+
     pub(super) fn focus(&mut self) {
         self.dismiss_details();
         self.focus = true;
@@ -568,6 +575,11 @@ impl View {
                     "No engines available",
                     "Check the engine status below for details.",
                 )
+            } else if self.engines.iter().any(|e| e.status.is_some()) {
+                (
+                    "No containers found on available engines",
+                    "Some engines could not be checked. See their status below.",
+                )
             } else {
                 (
                     "No running containers",
@@ -741,6 +753,8 @@ fn heading(ui: &Ui, r: Rect, source: &Engine, count: usize, metadata_only: bool)
         };
         if metadata_only {
             count_text.push_str("   ·   Resource counters unavailable");
+        } else if source.name.starts_with("WSL · ") {
+            count_text.push_str("   ·   100% = 1 vCPU");
         }
         &count_text
     };

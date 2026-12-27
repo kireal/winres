@@ -5,6 +5,7 @@ use crate::insights::Topic::*;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Ask {
+    Containers(containers::Question),
     Recap,
     Load,
     Window,
@@ -30,6 +31,14 @@ pub(super) fn parse(input: &str) -> (Ask, Option<u64>) {
         .filter(|s| !s.is_empty())
         .collect();
     let has = |options: &[&str]| words.iter().any(|w| options.contains(w));
+    if has(&["help", "commands", "examples"]) || input.trim() == "?" {
+        return (Ask::Help, None);
+    }
+    // A container has no host-journal interval. Even unsupported periods
+    // must leave the host window and its process leaders out of the reply.
+    if let Some(question) = containers::parse(&words) {
+        return (Ask::Containers(question), None);
+    }
     let mut span = None;
     let gpu = has(&["gpu", "graphics", "video", "graphicscard"]);
     let cpu = has(&["cpu", "cores", "core", "processor", "threads"]);
@@ -111,9 +120,7 @@ pub(super) fn parse(input: &str) -> (Ask, Option<u64>) {
             3600
         });
     }
-    let ask = if has(&["help", "commands", "examples"]) || input.trim() == "?" {
-        Ask::Help
-    } else if has(&[
+    let ask = if has(&[
         "temperatures",
         "temperature",
         "temp",
@@ -250,7 +257,7 @@ pub(super) fn parse(input: &str) -> (Ask, Option<u64>) {
     (ask, span)
 }
 
-fn clean_name(s: &str) -> String {
+pub(super) fn clean_name(s: &str) -> String {
     let name = s
         .chars()
         .filter(|c| !c.is_control())
@@ -757,8 +764,9 @@ fn disk_leader(r: &Report, topic: Topic) -> Speech {
     )
 }
 
-pub(super) fn answer(ask: Ask, r: &Report) -> Speech {
+pub(super) fn answer(ask: Ask, r: &Report, snapshot: Option<&containers::Summary>) -> Speech {
     match ask {
+        Ask::Containers(question) => return say(0, question.answer(snapshot)),
         Ask::Window => {
             return say(
                 0,
@@ -768,7 +776,7 @@ pub(super) fn answer(ask: Ask, r: &Report) -> Speech {
         Ask::Help => {
             return say(
                 1,
-                "Try “What happened?”, “CPU 30m”, “Who was writing?” or “Energy 1h”. I use local readings only.",
+                "Try “What happened?”, “CPU 30m”, “Who was writing?” or “Container RAM”. I use local readings only.",
             );
         }
         Ask::Unrecognized => {
@@ -836,7 +844,7 @@ pub(super) fn answer(ask: Ask, r: &Report) -> Speech {
         Ask::Temperatures(chip) => temperatures(r, chip),
         Ask::Spikes => r.findings.iter().find(|f|matches!(f.pattern,Pattern::Burst{..}))
             .map_or_else(|| say(1, "No transfer bursts yet. I compare disk and network rates with up to a minute of earlier readings."), highlight),
-        Ask::Help | Ask::Unrecognized | Ask::Window => unreachable!(),
+        Ask::Containers(_) | Ask::Help | Ask::Unrecognized | Ask::Window => unreachable!(),
     }
 }
 
@@ -856,7 +864,7 @@ mod tests {
             journal.push(start + Duration::from_secs(i), &s, i > 0);
         }
         let r = journal.report(900);
-        let ask = |q| answer(parse(q).0, &r).text;
+        let ask = |q| answer(parse(q).0, &r, None).text;
         let temperature = ask("CPU temperature");
         assert!(temperature.contains("55°C") && temperature.contains("69°C"));
         assert!(ask("total power").contains("180.0 W"));
@@ -868,9 +876,13 @@ mod tests {
         s.power.cpu_watts = Some(42.);
         journal.push(start + Duration::from_secs(3), &s, true);
         let r = journal.report(900);
-        let latest = answer(parse("whole PC power").0, &r).text;
+        let latest = answer(parse("whole PC power").0, &r, None).text;
         assert!(latest.contains("CPU only") && latest.contains("no whole-PC meter"));
-        assert!(answer(parse("power 15m").0, &r).text.contains("200.0 W"));
+        assert!(
+            answer(parse("power 15m").0, &r, None)
+                .text
+                .contains("200.0 W")
+        );
     }
 
     #[test]
@@ -904,18 +916,22 @@ mod tests {
             journal.push(at + Duration::from_secs(i), &s, i > 0);
         }
         let r = journal.report(1800);
-        let recap = answer(Ask::Recap, &r);
+        let recap = answer(Ask::Recap, &r, None);
         for snippet in ["10m 00s", "20m ago", "worker.exe"] {
             assert!(recap.text.contains(snippet), "{}", recap.text);
         }
         assert_eq!(recap.pose, 0);
-        assert!(answer(Ask::Resource(Cpu), &r).text.contains("peak.exe"));
         assert!(
-            answer(Ask::Spikes, &r)
+            answer(Ask::Resource(Cpu), &r, None)
+                .text
+                .contains("peak.exe")
+        );
+        assert!(
+            answer(Ask::Spikes, &r, None)
                 .text
                 .starts_with("No transfer bursts")
         );
-        let disk = answer(Ask::DiskLeader(Write), &r).text;
+        let disk = answer(Ask::DiskLeader(Write), &r, None).text;
         assert!(disk.contains("worker.exe") && disk.contains("only counted"));
     }
 

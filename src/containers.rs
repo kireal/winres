@@ -221,6 +221,14 @@ fn anonymize(engines: &mut [Engine]) {
     }
 }
 
+fn worker_error() -> Vec<Engine> {
+    vec![Engine {
+        name: "Containers".into(),
+        status: Some("Container check failed".into()),
+        ..Default::default()
+    }]
+}
+
 struct Snapshot {
     at: Instant,
     engines: Vec<Engine>,
@@ -279,7 +287,7 @@ impl Monitor {
                 }
                 Err(TryRecvError::Disconnected) => Snapshot {
                     at: Instant::now(),
-                    engines: Vec::new(),
+                    engines: worker_error(),
                     idle: wsl::Idle::default(),
                 },
             };
@@ -326,7 +334,7 @@ impl Monitor {
                 ..Default::default()
             };
             ctx.request_repaint_after(INTERVAL);
-            return Some(Vec::new());
+            return Some(worker_error());
         }
         self.pending = Some(rx);
         ctx.request_repaint_after(Duration::from_secs(1));

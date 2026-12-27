@@ -156,3 +156,18 @@ fn live_container_snapshots() {
             && r.cpu_pct.is_none_or(f32::is_finite)));
     }
 }
+
+#[test]
+fn a_disconnected_worker_reports_a_failure() {
+    let (tx, rx) = mpsc::sync_channel(1);
+    let mut monitor = Monitor {
+        pending: Some(rx),
+        ..Default::default()
+    };
+    drop(tx);
+    let result = monitor
+        .poll(&egui::Context::default(), true, false, false)
+        .unwrap();
+    assert_eq!(result.len(), 1);
+    assert_eq!(result[0].status.as_deref(), Some("Container check failed"));
+}

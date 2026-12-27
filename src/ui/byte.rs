@@ -1,4 +1,6 @@
-//! Byte is an in-process activity guide. It only inspects the rolling journal.
+//! Byte inspects the rolling host journal and, while the container view
+//! is open, a summary of that view's most recent snapshot.
+mod containers;
 mod voice;
 use super::{format as fmt, glyph::Glyph, style::*};
 use crate::insights::{Finding, Journal, Pattern, Report, Topic};
@@ -25,6 +27,7 @@ pub struct Byte {
     pub window: u64,
     pub journal: Journal,
     report: Report,
+    containers: Option<containers::Summary>,
     texture: TextureHandle,
     draft: String,
     last: Option<Instant>,
@@ -61,6 +64,7 @@ impl Byte {
             window,
             journal: Journal::default(),
             report: Report::default(),
+            containers: None,
             texture,
             draft: String::new(),
             last: None,
@@ -70,8 +74,20 @@ impl Byte {
             turn: 0.,
             next_blink: Instant::now() + Duration::from_secs(28),
             blinking: false,
-            speech: voice::answer(Ask::Recap, &Report::default()),
+            speech: voice::answer(Ask::Recap, &Report::default(), None),
             reset_scroll: true,
+        }
+    }
+
+    /// Called after any capture redaction and before the table takes ownership.
+    /// A closed view drops both its summary and any visible names immediately.
+    pub(super) fn set_containers(&mut self, engines: Option<&[crate::containers::Engine]>) {
+        if engines.is_none() && self.containers.is_none() {
+            return;
+        }
+        self.containers = engines.map(containers::Summary::new);
+        if matches!(self.talk, Conversation::Question(Ask::Containers(_))) {
+            self.speak(self.talk);
         }
     }
 
@@ -98,8 +114,12 @@ impl Byte {
     fn speak(&mut self, choice: Conversation) {
         self.talk = choice;
         self.speech = match choice {
-            Conversation::Auto => voice::answer(CHATTER[self.next % CHATTER.len()], &self.report),
-            Conversation::Question(ask) => voice::answer(ask, &self.report),
+            Conversation::Auto => {
+                voice::answer(CHATTER[self.next % CHATTER.len()], &self.report, None)
+            }
+            Conversation::Question(ask) => {
+                voice::answer(ask, &self.report, self.containers.as_ref())
+            }
             Conversation::Selected(topic, change) => self
                 .report
                 .findings
@@ -114,6 +134,7 @@ impl Byte {
                             Ask::Resource(topic)
                         },
                         &self.report,
+                        None,
                     )
                 }),
         };
@@ -185,7 +206,8 @@ impl Byte {
             {
                 self.speak(self.talk);
             }
-        } else {
+        } else if !matches!(self.talk, Conversation::Question(Ask::Containers(_))) {
+            // A host reading cannot refresh a container snapshot.
             self.speak(self.talk);
         }
     }
@@ -333,6 +355,16 @@ impl Byte {
             size -= 0.5;
             galley = p.layout(line.clone(), sans(size), BRIGHT, area.width());
         }
+        let long_reply = matches!(self.talk, Conversation::Question(Ask::Containers(_)))
+            && galley.size().y > area.height();
+        if long_reply {
+            // Multiple engines can exceed the narrowest speech bubble.
+            // Keep the full per-engine breakdown available on hover.
+            let mut job =
+                epaint::text::LayoutJob::simple(line.clone(), sans(size), BRIGHT, area.width());
+            job.wrap.max_rows = if tight { 3 } else { 4 };
+            galley = p.layout_job(job);
+        }
         p.with_clip_rect(area).galley(
             pos2(area.left(), area.center().y - galley.size().y / 2.),
             galley,
@@ -349,7 +381,12 @@ impl Byte {
         } else {
             "Return to automatic observations"
         };
-        if next.on_hover_text(tip).clicked() {
+        let next = if long_reply {
+            next.on_hover_text(line)
+        } else {
+            next.on_hover_text(tip)
+        };
+        if next.clicked() {
             self.cycle();
         }
         let input = rect(
@@ -490,7 +527,7 @@ impl Byte {
         if response.lost_focus() && ui.input(|i| i.key_pressed(Key::Escape)) {
             self.draft.clear();
         }
-        response.on_hover_text("Try “what happened?”, “CPU 30m”, “RAM change”, “writes” or “energy 1h”. Questions stay on this PC.");
+        response.on_hover_text("Try “what happened?”, “CPU 30m”, “container CPU”, “writes” or “energy 1h”. Questions stay on this PC.");
         let send = click(ui, submit, "ask-byte");
         let color = if send.hovered() || !self.draft.is_empty() {
             MINT

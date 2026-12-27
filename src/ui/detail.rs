@@ -149,19 +149,12 @@ impl App {
                     Dialog::Process(key) => self.process_detail(ui, content, key),
                     Dialog::Instrument(kind) => {
                         let kind = *kind;
-                        let x = inner.right() - 230.0;
-                        for (i, w) in WINDOWS.into_iter().enumerate() {
-                            let button_area = rect(x + i as f32 * 45.0, y - 12.0, 42.0, 24.0);
-                            if choice(
-                                ui,
-                                button_area,
-                                "detail-window",
-                                &fmt::span(w),
-                                self.window == w,
-                            ) {
-                                self.window = w;
-                            }
-                        }
+                        let x = inner.right() - RANGE_WIDTH - 50.0;
+                        self.history_picker(
+                            ui,
+                            rect(x, y - 13., RANGE_WIDTH, 26.),
+                            "detail-window",
+                        );
                         let h = &self.sample.host;
                         let n = self.sample.gpu.adapters.len();
                         let subtitle = match kind {
@@ -267,17 +260,8 @@ impl App {
                 self.schedule.millis = ms;
                 self.monitor.change(self.schedule);
             }
-            let w = WINDOWS[i];
-            if choice(
-                ui,
-                item.translate(vec2(0.0, 45.0)),
-                "view-span",
-                &fmt::span(w),
-                self.window == w,
-            ) {
-                self.window = w;
-            }
         }
+        self.history_picker(ui, rect(r.right() - 288., y + 30., 291., 30.), "view-span");
         hline(p, x, y + 71.0, r.width(), LINE);
         if toggle(
             ui,

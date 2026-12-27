@@ -251,8 +251,8 @@ fn cubic(a: Pos2, b: Pos2, left: f32, right: f32, t: f32) -> Pos2 {
     pos2(a.x + dx * t, y.clamp(a.y.min(b.y), a.y.max(b.y)))
 }
 
-/// For long histories draw each pixel column's low and high in time order.
-/// This retains single-sample spikes even at 1,800 points on a small chart.
+/// Keep the two extrema of each physical pixel column in time order, plus
+/// the endpoints of each run and of long intervals between readings.
 fn thin(points: &mut Vec<Pos2>, ppp: f32) {
     if points.len() < 4 {
         return;
@@ -273,14 +273,24 @@ fn thin(points: &mut Vec<Pos2>, ppp: f32) {
             }
             read += 1;
         }
-        let keep = [first, low.min(high), low.max(high), read - 1];
-        let mut last = usize::MAX;
-        for index in keep {
-            if last != index {
-                points[write] = points[index];
-                write += 1;
-                last = index;
-            }
+        // A flat plateau may already have been reduced to its endpoints.
+        // Do not turn it into a slope between two distant, noisy columns.
+        let head = first == 0 || (points[first].x - points[first - 1].x) * ppp > 1.0;
+        let tail = read == points.len() || (points[read].x - points[read - 1].x) * ppp > 1.0;
+        let (a, b) = (low.min(high), low.max(high));
+        if head && first != a {
+            points[write] = points[first];
+            write += 1;
+        }
+        points[write] = points[a];
+        write += 1;
+        if a != b {
+            points[write] = points[b];
+            write += 1;
+        }
+        if tail && read - 1 != b {
+            points[write] = points[read - 1];
+            write += 1;
         }
     }
     points.truncate(write);
@@ -324,6 +334,39 @@ struct Plot {
 }
 
 impl Plot {
+    /// The closest timestamp may miss a spike when many readings share one
+    /// pixel. If a measured point is under the cursor, prefer it. Walk only
+    /// the connected neighbours in that pixel, never across a missing value.
+    fn hit(self, trace: &Trace, cursor: Pos2) -> Option<(usize, Pos2)> {
+        let timeline = Timeline::new(trace);
+        let age = age_at(self.area, cursor.x, timeline.seconds);
+        let tolerance = (2.0 * timeline.seconds / (self.area.width() - 4.0)).min(0.25);
+        let index = timeline.nearest(age, tolerance)?;
+        let points = &trace.data.points;
+        let mut hit = (index, self.position(&timeline, index, points[index].1?));
+        let mut distance = (hit.1.y - cursor.y).abs().min(5.0);
+        for direction in [-1, 1] {
+            let mut at = index;
+            while let Some(i) = at.checked_add_signed(direction)
+                && let Some(&(stamp, Some(v))) = points.get(i)
+                && (points[at].0 - stamp).abs() <= MAX_INTERVAL
+                && stamp <= trace.data.seconds
+            {
+                let pt = self.position(&timeline, i, v);
+                if (pt.x - cursor.x).abs() * self.ppp > 1.0 || pt.x < self.area.left() + 2.0 {
+                    break;
+                }
+                let dy = (pt.y - cursor.y).abs();
+                if dy < distance {
+                    hit = (i, pt);
+                    distance = dy;
+                }
+                at = i;
+            }
+        }
+        Some(hit)
+    }
+
     fn position(self, timeline: &Timeline<'_>, i: usize, value: f32) -> Pos2 {
         let t = timeline.trace;
         let points = &t.data.points;
@@ -365,6 +408,11 @@ impl Plot {
             let shade = |a: u8| {
                 Color32::from_rgba_unmultiplied(self.color.r(), self.color.g(), self.color.b(), a)
             };
+            // Reserve together for the fill, two antialiased strokes and
+            // the end marker. Sharp corners can still add bevel vertices.
+            let fill = if self.filled { 2 } else { 0 };
+            mesh.reserve_vertices(curve.len() * (8 + fill) + 8);
+            mesh.reserve_triangles(curve.len() * (12 + fill) + 8);
             if self.filled {
                 let base = if self.invert {
                     self.area.top()
@@ -372,8 +420,6 @@ impl Plot {
                     self.area.bottom()
                 };
                 let (light, dark) = (shade(73), shade(7));
-                mesh.reserve_vertices(curve.len() * 2);
-                mesh.reserve_triangles((curve.len() - 1) * 2);
                 for (i, &pt) in curve.iter().enumerate() {
                     let n = mesh.vertices.len() as u32;
                     mesh.colored_vertex(pt, light);
@@ -413,6 +459,16 @@ impl Plot {
             }
             let Some(value) = value else { continue };
             let latest = i + 1 == points.len();
+            // Interior points of a perfectly flat plateau contribute no
+            // geometry. Keep both ends, including either side of a pause.
+            if !samples.is_empty()
+                && !latest
+                && points[i - 1].1 == Some(value)
+                && points[i + 1].1 == Some(value)
+                && age - points[i + 1].0 <= MAX_INTERVAL
+            {
+                continue;
+            }
             let pt = self.position(&timeline, i, value);
             if samples.is_empty()
                 && let Some(start) = timeline.start_age(i)
@@ -550,6 +606,28 @@ fn sliding_boundary(area: Rect, timeline: &Timeline<'_>, ppp: f32) -> Option<(f3
     (first > 3 && seam > area.left() + 12.).then_some((seam, first - 2))
 }
 
+fn axis_start(seconds: u64, width: f32) -> String {
+    if width < 210.0 && seconds >= 60 && !seconds.is_multiple_of(60) {
+        format!("-{}:{:02}", seconds / 60, seconds % 60)
+    } else {
+        format!("-{}", format::span(seconds))
+    }
+}
+
+fn hover_age(age: f32) -> String {
+    let tenths = (age * 10.0).round() as u64;
+    let seconds = tenths / 10;
+    if age < 0.1 {
+        "Latest sample".into()
+    } else if seconds < 60 {
+        format!("{age:.1} s ago")
+    } else if tenths.is_multiple_of(10) {
+        format!("{} ago", format::span(seconds))
+    } else {
+        format!("{}m {:02}.{}s ago", seconds / 60, seconds % 60, tenths % 10)
+    }
+}
+
 pub fn graph(ui: &Ui, r: Rect, traces: &[Trace], mirrored: bool, axis: bool) {
     if r.width() < 8.0 || r.height() < 8.0 || traces.is_empty() {
         return;
@@ -587,17 +665,20 @@ pub fn graph(ui: &Ui, r: Rect, traces: &[Trace], mirrored: bool, axis: bool) {
         hline(&p, g.left(), g.center().y, g.width(), rgb(0x526884));
     }
     let secs = traces[0].data.seconds;
-    if axis {
-        left(
+    let scale_width = if axis {
+        let first = left(
             &p,
             g.left(),
             r.bottom() - 8.0,
-            format!("-{}", format::span(secs.round() as u64)),
+            axis_start(secs.round() as u64, g.width()),
             mono(12.0),
             MUTED,
         );
-        right(&p, g.right(), r.bottom() - 8.0, "Now", mono(12.0), MUTED);
-    }
+        let last = right(&p, g.right(), r.bottom() - 8.0, "Now", mono(12.0), MUTED);
+        g.width() - 2.0 * (first.width().max(last.width()) + 5.0)
+    } else {
+        0.0
+    };
     let inspect = ui.rect_contains_pointer(g);
     let mut plots = Vec::new();
     for (i, t) in traces.iter().enumerate() {
@@ -643,8 +724,12 @@ pub fn graph(ui: &Ui, r: Rect, traces: &[Trace], mirrored: bool, axis: bool) {
             }
         };
         let font = mono(if g.width() < 190. { 11.0 } else { 12.0 });
-        if axis && label.chars().count() as f32 * font.size * 0.61 + 74. <= g.width() {
-            center(&p, g.center().x, r.bottom() - 8., label, font, MUTED);
+        let scale = axis.then(|| p.layout_no_wrap(label.clone(), font, MUTED));
+        if let Some(scale) = scale
+            && scale.size().x <= scale_width
+        {
+            let start = pos2(g.center().x, r.bottom() - 8.) - scale.size() * 0.5;
+            p.galley(start, scale, MUTED);
         } else if g.height() > 24.0 && g.width() > 60.0 {
             let max = label.strip_prefix("0–").unwrap_or(&label);
             let font = mono(10.5);
@@ -662,20 +747,18 @@ pub fn graph(ui: &Ui, r: Rect, traces: &[Trace], mirrored: bool, axis: bool) {
     let Some(cursor) = ui.ctx().pointer_hover_pos() else {
         return;
     };
-    let Some((index, actual_age, x)) = traces.iter().find_map(|t| {
-        let timeline = Timeline::new(t);
-        let age = age_at(g, cursor.x, timeline.seconds);
-        let tolerance = (2.0 * timeline.seconds / (g.width() - 4.0)).min(0.25);
-        let i = timeline.nearest(age, tolerance)?;
-        Some((
-            i,
-            t.data.points[i].0,
-            x_pos(g, timeline.age(i), timeline.seconds),
-        ))
-    }) else {
+    let Some((index, actual_age, pt)) = plots
+        .iter()
+        .zip(traces)
+        .filter_map(|(plot, t)| {
+            let (i, pt) = plot.hit(t, cursor)?;
+            Some((i, t.data.points[i].0, pt))
+        })
+        .min_by(|a, b| a.2.distance_sq(cursor).total_cmp(&b.2.distance_sq(cursor)))
+    else {
         return;
     };
-    vline(&p, x, g.top(), g.height(), INK);
+    vline(&p, pt.x, g.top(), g.height(), INK);
     let mut values = Vec::with_capacity(traces.len());
     for (plot, t) in plots.iter().zip(traces) {
         let value = t.data.points.get(index).and_then(|p| p.1);
@@ -699,13 +782,9 @@ pub fn graph(ui: &Ui, r: Rect, traces: &[Trace], mirrored: bool, axis: bool) {
     .at_pointer()
     .show(|ui| {
         ui.label(
-            RichText::new(if actual_age < 0.1 {
-                "Latest sample".to_string()
-            } else {
-                format!("{actual_age:.1} s ago")
-            })
-            .font(sans(12.5))
-            .color(MUTED),
+            RichText::new(hover_age(actual_age))
+                .font(sans(12.5))
+                .color(MUTED),
         );
         for (name, c, value) in values {
             ui.label(
@@ -865,7 +944,7 @@ mod tests {
     fn jitter_at_rollover_does_not_leave_a_hole_in_the_previous_frame() {
         use crate::telemetry::Sample;
         use std::time::{Duration, Instant};
-        for window in [30, 900] {
+        for window in [30, 900, 1800, 3600] {
             let mut history = History::default();
             let mut sample = Sample::default();
             sample.host.cpu_valid = true;
@@ -886,7 +965,9 @@ mod tests {
                 assert_eq!(a.seconds, b.seconds);
                 assert!(b.age(0) >= b.seconds);
                 for i in 0..old.data.points.len() {
-                    assert!((a.age(i) - b.age(i)).abs() < 0.0002);
+                    // One f32 step near an hour is ~0.244 milliseconds.
+                    let tolerance = (window as f32 * f32::EPSILON).max(0.0002);
+                    assert!((a.age(i) - b.age(i)).abs() <= tolerance);
                 }
                 assert!(b.nearest(b.seconds, 0.0).is_some());
             }
@@ -936,5 +1017,89 @@ mod tests {
         assert!(dense.windows(2).all(|p| p[0].x < p[1].x));
         assert!(dense.iter().any(|p| p.y == 1234.0));
         assert!(dense.iter().any(|p| p.y == -1.0));
+    }
+
+    #[test]
+    fn long_ranges_preserve_both_extrema_in_every_device_column() {
+        for seconds in [1800, 3600] {
+            let n = seconds * 2;
+            let points: Vec<_> = (0..=n)
+                .map(|i| pos2(0.2 + i as f32 * 289.0 / n as f32, (i * 79 % 103) as f32))
+                .collect();
+            for ppp in [1.0, 1.5, 2.0] {
+                let extrema = |samples: &[Pos2]| {
+                    let mut bins = vec![(f32::INFINITY, f32::NEG_INFINITY); 580];
+                    for pt in samples {
+                        let bin = &mut bins[(pt.x * ppp) as usize];
+                        *bin = (bin.0.min(pt.y), bin.1.max(pt.y));
+                    }
+                    bins
+                };
+                let mut reduced = points.clone();
+                thin(&mut reduced, ppp);
+                assert_eq!(extrema(&points), extrema(&reduced));
+                assert_eq!(points.first(), reduced.first());
+                assert_eq!(points.last(), reduced.last());
+                assert!(reduced.windows(2).all(|w| w[0].x < w[1].x));
+                assert!(reduced.len() <= 2 * (290. * ppp) as usize + 2);
+            }
+        }
+    }
+
+    #[test]
+    fn dense_hover_can_reach_a_single_spike_but_never_cross_a_gap() {
+        for seconds in [1800, 3600] {
+            let n = seconds * 2;
+            let points = (0..=n).map(|i| ((n - i) as f32 * 0.5, Some(10.))).collect();
+            let mut trace = test_trace(Metric::Memory, points, seconds as f32, seconds as f32, 1.);
+            let plot = Plot {
+                area: rect(0., 0., 304., 96.),
+                scale: 100.,
+                previous_scale: 100.,
+                ppp: 1.5,
+                invert: false,
+                filled: true,
+                color: MINT,
+            };
+            let spike = n / 2 + 3;
+            Arc::get_mut(&mut trace.data).unwrap().points[spike].1 = Some(98.);
+            let mut cursor = plot.position(&Timeline::new(&trace), spike, 98.);
+            cursor.x = plot.area.center().x;
+            assert_eq!(plot.hit(&trace, cursor).unwrap().0, spike);
+            cursor.y = ordinate(plot.area, 10., 100., false);
+            assert_eq!(plot.hit(&trace, cursor).unwrap().0, n / 2);
+
+            let points = &mut Arc::get_mut(&mut trace.data).unwrap().points;
+            points[spike - 1].1 = None;
+            for p in &mut points[n / 4 - 100..n / 4 + 100] {
+                p.1 = None;
+            }
+            cursor.y = ordinate(plot.area, 98., 100., false);
+            assert_eq!(plot.hit(&trace, cursor).unwrap().0, n / 2);
+            cursor.x = 77.; // center of the longer gap
+            assert!(plot.hit(&trace, cursor).is_none());
+            let mesh = plot.mesh(&trace, 0);
+            assert!(
+                mesh.vertices.len() < 128,
+                "flat spans have no interior bends"
+            );
+            for &triangle in mesh.indices.as_chunks::<3>().0 {
+                let xs = triangle.map(|i| mesh.vertices[i as usize].pos.x);
+                assert!(xs.iter().all(|&x| x < cursor.x) || xs.iter().all(|&x| x > cursor.x));
+            }
+        }
+    }
+
+    #[test]
+    fn long_time_labels_are_compact_and_keep_subsecond_precision() {
+        assert_eq!(axis_start(1799, 180.), "-29:59");
+        assert_eq!(axis_start(1799, 310.), "-29m 59s");
+        assert_eq!(axis_start(1800, 180.), "-30m");
+        assert_eq!(axis_start(3600, 180.), "-1h");
+        assert_eq!(hover_age(0.0), "Latest sample");
+        assert_eq!(hover_age(59.5), "59.5 s ago");
+        assert_eq!(hover_age(3128.0), "52m 08s ago");
+        assert_eq!(hover_age(3128.5), "52m 08.5s ago");
+        assert_eq!(hover_age(3599.99), "1h ago");
     }
 }

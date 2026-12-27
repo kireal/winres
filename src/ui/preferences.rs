@@ -155,6 +155,14 @@ mod tests {
         );
     }
     #[test]
+    fn every_graph_range_is_saved_independently_of_byte() {
+        for seconds in WINDOWS {
+            let prefs = Preferences::parse(&format!("history_s={seconds}\n"));
+            assert_eq!(prefs.history, seconds);
+            assert_eq!(prefs.lookback, Preferences::default().lookback);
+        }
+    }
+    #[test]
     fn local_settings_round_trip_even_with_sensor_opt_out() {
         let mut settings = Preferences {
             history: 900,
