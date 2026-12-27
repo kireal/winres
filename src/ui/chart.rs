@@ -1,5 +1,5 @@
-//! Real samples connected with shape-preserving cubics. No moving average
-//! or smoothed numerical readings. Missing data splits a curve into runs.
+//! Real samples connected with shape-preserving cubics. A missed observation
+//! interrupts measurements and hit testing, but leaves the drawn line intact.
 use super::{format, glyph::Glyph, style::*};
 use crate::history::{History, MAX_INTERVAL, Metric, Series, Stats};
 use eframe::egui::{
@@ -391,7 +391,7 @@ impl Plot {
         )
     }
 
-    fn run(self, samples: &mut Vec<Pos2>, curve: &mut Vec<Pos2>, mesh: &mut Mesh) {
+    fn stroke(self, samples: &mut Vec<Pos2>, mesh: &mut Mesh) {
         if samples.is_empty() {
             return;
         }
@@ -404,7 +404,8 @@ impl Plot {
             if samples.len() > (self.area.width() * self.ppp * 2.0) as usize {
                 thin(samples, self.ppp);
             }
-            interpolate(samples, curve);
+            let mut curve = Vec::with_capacity(samples.len().min(600) + 32);
+            interpolate(samples, &mut curve);
             let shade = |a: u8| {
                 Color32::from_rgba_unmultiplied(self.color.r(), self.color.g(), self.color.b(), a)
             };
@@ -432,7 +433,7 @@ impl Plot {
             }
             let mut path = Path::default();
             path.reserve(curve.len());
-            path.add_open_points(curve);
+            path.add_open_points(&curve);
             let width = if self.area.height() >= 140.0 {
                 2.15
             } else {
@@ -442,21 +443,18 @@ impl Plot {
             path.stroke_open(feather, &PathStroke::new(width + 2.5, shade(23)), mesh);
             path.stroke_open(feather, &PathStroke::new(width, self.color), mesh);
         }
-        samples.clear();
     }
 
     fn mesh(self, t: &Trace, first: usize) -> Mesh {
         let points = &t.data.points;
         let mut mesh = Mesh::default();
         let mut samples = Vec::with_capacity(points.len() - first + 2);
-        let mut curve = Vec::with_capacity((points.len() - first).min(600) + 32);
         let r = self.area;
         let timeline = Timeline::new(t);
         for (i, &(age, value)) in points.iter().enumerate().skip(first) {
-            let split = value.is_none() || (i > 0 && points[i - 1].0 - age > MAX_INTERVAL);
-            if split {
-                self.run(&mut samples, &mut curve, &mut mesh);
-            }
+            // Connect the real readings on either side of a missed poll.
+            // The source-filtered series keeps its timestamps and holes, so
+            // neither statistics nor hover can present a made-up reading.
             let Some(value) = value else { continue };
             let latest = i + 1 == points.len();
             // Interior points of a perfectly flat plateau contribute no
@@ -465,12 +463,13 @@ impl Plot {
                 && !latest
                 && points[i - 1].1 == Some(value)
                 && points[i + 1].1 == Some(value)
+                && points[i - 1].0 - age <= MAX_INTERVAL
                 && age - points[i + 1].0 <= MAX_INTERVAL
             {
                 continue;
             }
             let pt = self.position(&timeline, i, value);
-            if samples.is_empty()
+            if (samples.is_empty() || points[i - 1].1.is_none())
                 && let Some(start) = timeline.start_age(i)
             {
                 samples.push(pos2(x_pos(r, start, timeline.seconds), pt.y));
@@ -483,8 +482,11 @@ impl Plot {
                 samples.push(pos2(r.right() - 2.0, pt.y));
             }
         }
-        if let Some(&pt) = samples.last() {
-            self.run(&mut samples, &mut curve, &mut mesh);
+        self.stroke(&mut samples, &mut mesh);
+        // A missing latest reading has no right endpoint to join to.
+        if points.last().is_some_and(|p| p.1.is_some())
+            && let Some(&pt) = samples.last()
+        {
             let marker = Rect::from_center_size(pt, vec2(4.0, 4.0));
             mesh.add_colored_rect(marker, self.color);
             mesh.add_colored_rect(marker.shrink(1.0), BRIGHT);
@@ -603,7 +605,17 @@ fn sliding_boundary(area: Rect, timeline: &Timeline<'_>, ppp: f32) -> Option<(f3
     while first > 2 && pos(first) > seam - 5. {
         first -= 1;
     }
-    (first > 3 && seam > area.left() + 12.).then_some((seam, first - 2))
+    // A hole near the join can leave the animated tail without the left
+    // endpoint or tangent of a bridge. Rebuild the whole line in that case.
+    if first <= 3
+        || seam <= area.left() + 12.
+        || timeline.trace.data.points[first - 2..]
+            .iter()
+            .any(|p| p.1.is_none())
+    {
+        return None;
+    }
+    Some((seam, first - 2))
 }
 
 fn axis_start(seconds: u64, width: f32) -> String {
@@ -985,6 +997,66 @@ mod tests {
     }
 
     #[test]
+    fn a_missed_reading_near_the_animation_join_keeps_both_endpoints() {
+        let area = rect(0., 0., 404., 78.);
+        let points = (0..=60).rev().map(|i| (i as f32, Some(23.))).collect();
+        let mut t = test_trace(Metric::Memory, points, 60., 60., 0.5);
+        let (_, first) = sliding_boundary(area, &Timeline::new(&t), 1.).unwrap();
+        let points = &mut Arc::get_mut(&mut t.data).unwrap().points;
+        for p in &mut points[first - 1..59] {
+            p.1 = None;
+        }
+        let plot = Plot {
+            area,
+            scale: 50.,
+            previous_scale: 50.,
+            ppp: 1.,
+            invert: false,
+            filled: true,
+            color: BLUE,
+        };
+        for tween in [0., 0.4, 0.9, 1.] {
+            t.tween = tween;
+            assert!(sliding_boundary(area, &Timeline::new(&t), 1.).is_none());
+            let mesh = plot.mesh(&t, 0);
+            assert!(covers_x(&mesh, 382.));
+            assert!(plot.hit(&t, pos2(382., 20.)).is_none());
+        }
+    }
+
+    #[test]
+    fn missing_endpoints_dont_gain_a_current_marker_or_a_stale_reading() {
+        let area = rect(0., 0., 304., 68.);
+        let plot = Plot {
+            area,
+            scale: 100.,
+            previous_scale: 100.,
+            ppp: 1.,
+            invert: false,
+            filled: true,
+            color: GOLD,
+        };
+        let t = test_trace(
+            Metric::CpuPower,
+            vec![
+                (10., None),
+                (8., Some(20.)),
+                (4., None),
+                (2., Some(40.)),
+                (0., None),
+            ],
+            10.,
+            10.,
+            1.,
+        );
+        let mesh = plot.mesh(&t, 0);
+        assert!(covers_x(&mesh, 150.));
+        assert!(!covers_x(&mesh, 5.) && !covers_x(&mesh, 295.));
+        assert!(mesh.vertices.iter().all(|v| v.color != BRIGHT));
+        assert_eq!(Timeline::new(&t).nearest(0., 0.1), None);
+    }
+
+    #[test]
     fn every_part_of_a_five_second_rate_interval_has_a_tooltip() {
         let points = (0..=7)
             .rev()
@@ -1029,6 +1101,69 @@ mod tests {
         assert_eq!(time.nearest(14.0, 0.0), Some(2)); // known interval following baseline
         assert_eq!(time.nearest(16.0, 0.0), None);
         assert_eq!(time.nearest(5.0, 0.0), None);
+    }
+
+    fn covers_x(mesh: &Mesh, x: f32) -> bool {
+        mesh.indices.as_chunks::<3>().0.iter().any(|triangle| {
+            let xs = triangle.map(|i| mesh.vertices[i as usize].pos.x);
+            xs.iter().any(|&left| left <= x) && xs.iter().any(|&right| x <= right)
+        })
+    }
+
+    #[test]
+    fn chart_joins_measured_points_over_pauses_and_delays_without_fake_hits() {
+        let area = rect(0., 0., 504., 85.);
+        for metric in [
+            Metric::Cpu,
+            Metric::Memory,
+            Metric::Gpu((4, 0)),
+            Metric::Vram((4, 0)),
+            Metric::CpuPower,
+            Metric::Read,
+            Metric::Write,
+            Metric::Upload,
+            Metric::Download,
+        ] {
+            // A blank resume baseline and a delayed poll are different kinds
+            // of missing history. Both used to leave vertical cuts in the fill.
+            let trace = test_trace(
+                metric,
+                vec![
+                    (50., Some(30.)),
+                    (45., Some(35.)),
+                    (40., None),
+                    (39.5, Some(25.)),
+                    (34.5, Some(30.)),
+                    (10., Some(15.)),
+                    (5., Some(25.)),
+                    (0., Some(30.)),
+                ],
+                50.,
+                50.,
+                1.,
+            );
+            let plot = Plot {
+                area,
+                scale: 50.,
+                previous_scale: 50.,
+                ppp: 1.5,
+                invert: matches!(metric, Metric::Upload | Metric::Write),
+                filled: true,
+                color: MINT,
+            };
+            let mesh = plot.mesh(&trace, 0);
+            assert!(mesh.is_valid());
+            for x in 2..502 {
+                assert!(
+                    covers_x(&mesh, x as f32 + 0.5),
+                    "{metric:?} missing column {x}"
+                );
+            }
+            for age in [42., 20.] {
+                let x = x_pos(area, age, 50.);
+                assert!(plot.hit(&trace, pos2(x, area.center().y)).is_none());
+            }
+        }
     }
 
     #[test]
@@ -1165,7 +1300,7 @@ mod tests {
     }
 
     #[test]
-    fn dense_hover_can_reach_a_single_spike_but_never_cross_a_gap() {
+    fn dense_chart_bridges_missing_data_but_hover_only_reaches_measured_points() {
         for seconds in [1800, 3600] {
             let n = seconds * 2;
             let points = (0..=n).map(|i| ((n - i) as f32 * 0.5, Some(10.))).collect();
@@ -1201,10 +1336,7 @@ mod tests {
                 mesh.vertices.len() < 128,
                 "flat spans have no interior bends"
             );
-            for &triangle in mesh.indices.as_chunks::<3>().0 {
-                let xs = triangle.map(|i| mesh.vertices[i as usize].pos.x);
-                assert!(xs.iter().all(|&x| x < cursor.x) || xs.iter().all(|&x| x > cursor.x));
-            }
+            assert!(covers_x(&mesh, cursor.x));
         }
     }
 

@@ -4,13 +4,13 @@
 
 Open **WinRes.exe** directly or extract the portable ZIP first. It runs as a standard user. The app embeds its fonts, artwork and icon. It uses the graphics driver’s OpenGL support for drawing. No service, account or AI runtime is needed.
 
-- **Hover over a graph** to inspect a sample. A fixed readout beside the graph shows the time and values. The marker follows the selected sample. **No sample** indicates a gap in the history.
+- **Hover over a graph** to inspect a sample. A fixed readout beside the graph shows the time and values. The marker follows the selected sample. After a missed reading, the line connects the last and next measurements. **No sample** indicates an interval without a reading.
 - **Hover over the strip above Power** to check a logical CPU thread. Click the CPU panel or press `1` for the full grid. The CPU and Power graphs use the full width of their panels.
 - **Click any panel** to expand it. Choose **30s**, **1m**, **5m**, **15m**, **30m** or **1h** in the panel header. Hover to compare the selected sample with **Current** in the table below. Use the GPU panel to select a device when several are present.
 - **Click a process** for its parent, age, thread count, power estimates and resource breakdown. Click a heading to sort, then click again to reverse. Unavailable readings sort last.
 - **Press C** or click **Containers** to switch between the process table and [running Docker containers](#containers).
 - **Press B** to show or hide Byte. A narrow window or full process list opens Byte in a floating panel. Move the pointer across WinRes and watch Byte’s eyes and the little ship. Try the mug, plant, keyboard and monitors. Click Byte for a wave. A selected answer stays on screen. Click the speech bubble to resume automatic observations or skip to the next one.
-- **Press F1** to adjust sampling and motion. The default interval is one second. Choose 0.5, 1, 2 or 5 seconds. For fewer redraws choose a longer interval and switch off **Smooth updates**. Disabling **GPU hardware sensors** avoids optional driver queries that may wake a discrete GPU.
+- **Press F1** to adjust sampling and motion. The default interval is one second. Choose 0.5, 1, 2 or 5 seconds. For fewer redraws choose a longer interval and switch off **Smooth updates**. **Byte reactions** has its own switch and defaults to on. Byte still responds to the pointer between readings, even at five seconds. Disabling **GPU hardware sensors** avoids optional driver queries that may wake a discrete GPU.
 
 ## Check your download
 
@@ -112,7 +112,7 @@ Other fields include `pid` and `read`. Byte units use powers of 1024. A filter o
 | `P` / `F11` | Always on top / fullscreen |
 | `F1` / `Esc` | Settings / back |
 
-The footer, Settings and the six detail panels share one graph range. WinRes keeps up to an hour of readings in memory even when a short range is selected. The graph grows as readings arrive. Pausing or sleep can leave gaps. Byte’s analysis window is independent. WinRes saves changed display options on normal exit in `%LOCALAPPDATA%\WinRes\preferences.ini`. Delete this file with the app closed to restore the defaults.
+The footer, Settings and the six detail panels share one graph range. WinRes keeps up to an hour of readings in memory even when a short range is selected. After a pause the graph stays in place until a fresh reading arrives, then connects the two observations. Paused time stays out of the averages. Byte’s analysis window is independent. WinRes saves changed display options on normal exit in `%LOCALAPPDATA%\WinRes\preferences.ini`. Delete this file with the app closed to restore the defaults.
 
 ## Reading the numbers
 
@@ -134,7 +134,7 @@ The footer, Settings and the six detail panels share one graph range. WinRes kee
 .\WinRes.exe --snapshot .\dashboard.png --private --after 20
 ```
 
-`--view` accepts `dashboard` (without Byte), `byte`, `processes`, `containers`, `cpu`, `gpu`, `memory`, `power`, `network`, `disk`, `settings` or `licenses`. `--size` uses logical pixels. `--still` switches off smooth updates. `--counters-only` disables optional vendor GPU probes. Explicit dashboard and Byte layouts, sensor or motion overrides and snapshot sessions leave saved preferences unchanged.
+`--view` accepts `dashboard` (without Byte), `byte`, `processes`, `containers`, `cpu`, `gpu`, `memory`, `power`, `network`, `disk`, `settings` or `licenses`. `--size` uses logical pixels. `--still` starts with both chart smoothing and Byte reactions off. `--counters-only` disables optional vendor GPU probes. Explicit dashboard and Byte layouts, sensor or motion overrides and snapshot sessions leave saved preferences unchanged.
 
 `--snapshot` saves one PNG after 10 seconds by default and exits. `--after` accepts 1 to 900 seconds. `--private` only affects snapshots. It masks process names and IDs, container and engine identifiers, image names, status messages and selected hardware labels. Review the picture before sharing it. Resource values, uptime, drive letters and other details can remain visible.
 

@@ -13,6 +13,7 @@ pub(super) struct Preferences {
     pub history: u64,
     pub sensors: bool,
     pub motion: bool,
+    pub byte_reactions: bool,
     pub byte: bool,
     pub lookback: u64,
     pub grouped: bool,
@@ -42,6 +43,8 @@ impl Default for Preferences {
             history: 60,
             sensors: true,
             motion: system_motion(),
+            // Existing motion=false settings apply only to chart transitions.
+            byte_reactions: true,
             byte: true,
             lookback: 900,
             grouped: false,
@@ -80,6 +83,7 @@ impl Preferences {
                 }
                 "gpu_sensors" => p.sensors = val.parse().unwrap_or(p.sensors),
                 "motion" => p.motion = val.parse().unwrap_or(p.motion),
+                "byte_reactions" => p.byte_reactions = val.parse().unwrap_or(p.byte_reactions),
                 "byte" => p.byte = val.parse().unwrap_or(p.byte),
                 "lookback_s" => {
                     p.lookback = val
@@ -108,11 +112,12 @@ impl Preferences {
     }
     fn encode(self) -> String {
         format!(
-            "interval_ms={}\nhistory_s={}\ngpu_sensors={}\nmotion={}\nbyte={}\nlookback_s={}\ngroup={}\npin={}\nsort={}\ndescending={}\n",
+            "interval_ms={}\nhistory_s={}\ngpu_sensors={}\nmotion={}\nbyte_reactions={}\nbyte={}\nlookback_s={}\ngroup={}\npin={}\nsort={}\ndescending={}\n",
             self.millis,
             self.history,
             self.sensors,
             self.motion,
+            self.byte_reactions,
             self.byte,
             self.lookback,
             self.grouped,
@@ -163,11 +168,19 @@ mod tests {
         }
     }
     #[test]
+    fn older_preferences_with_still_charts_keep_byte_interactive() {
+        let p = Preferences::parse("interval_ms=5000\nhistory_s=3600\nmotion=false\nbyte=true\n");
+        assert!(!p.motion && p.byte && p.byte_reactions);
+        assert_eq!((p.millis, p.history), (5000, 3600));
+        assert_eq!(Preferences::parse(&p.encode()), p);
+    }
+    #[test]
     fn local_settings_round_trip_even_with_sensor_opt_out() {
         let mut settings = Preferences {
             history: 900,
             sensors: false,
             motion: false,
+            byte_reactions: false,
             millis: 500,
             grouped: true,
             ..Default::default()

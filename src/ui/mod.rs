@@ -59,6 +59,7 @@ pub struct App {
     waiting_since: Option<Instant>,
     preferences: Option<Preferences>,
     motion: bool,
+    byte_reactions: bool,
     transition: f32,
     prior_cores: Vec<f32>,
     private: bool,
@@ -143,6 +144,7 @@ impl App {
                     && !matches!(options.view.as_str(), "byte" | "dashboard")
             }),
             motion: prefs.motion && !options.still,
+            byte_reactions: prefs.byte_reactions && !options.still,
             transition: 1.0,
             prior_cores: Vec::new(),
             private: options.private && options.snapshot.is_some(),
@@ -198,6 +200,14 @@ impl App {
     }
     fn byte_docked(&self, ctx: &egui::Context) -> bool {
         self.byte.enabled && ctx.content_rect().width() >= 1300.0 && !self.table.expanded
+    }
+    fn draw_byte(&mut self, ui: &mut Ui, area: Rect) -> bool {
+        self.byte.draw(
+            ui,
+            area,
+            self.byte_reactions && !self.private,
+            self.schedule.paused,
+        )
     }
     fn toggle_byte(&mut self, ctx: &egui::Context) {
         if ctx.content_rect().width() < 1300.0 || self.table.expanded {
@@ -708,6 +718,7 @@ impl eframe::App for App {
             history: self.window,
             sensors: self.schedule.gpu_sensors,
             motion: self.motion,
+            byte_reactions: self.byte_reactions,
             byte: self.byte.enabled,
             lookback: self.byte.window,
             grouped: self.table.grouped,
@@ -814,10 +825,7 @@ impl eframe::App for App {
             };
             let side = body.with_min_x(body.right() - width);
             body.set_right(side.left() - gap);
-            if self
-                .byte
-                .draw(ui, side, self.motion && !self.private, self.schedule.paused)
-            {
+            if self.draw_byte(ui, side) {
                 self.byte.enabled = false;
             }
         }

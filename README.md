@@ -18,7 +18,7 @@ Open the EXE directly. No installer, administrator access or account is needed. 
 - **Find a process.** Press `/`, type `cpu>2 ram>1g`, then click a heading to sort. Press `G` to group by name or `W` to compare CPU, GPU and combined power estimates.
 - **Inspect containers.** Press `C` to see running Docker containers grouped by WSL distribution or the local Windows engine. Filter, sort and inspect CPU, memory, disk rates and task counts where available. [See the container view](docs/Guide.md#containers).
 - **Ask Byte.** Press `B` and try “What happened in the last 30 minutes?” or “Which apps are growing?” Open [App Patterns](docs/Guide.md#app-patterns) for rising RAM or CPU use, recurring bursts and heavy activity by process. Ask about a specific app with `CPU for example.exe` or `PID 1234`. Byte uses local rules and up to an hour of history in memory. Closing WinRes clears it.
-- **Say hello.** Move across Byte’s desk, hover over the plant or mug, then click Byte for a wave. Click the speech bubble to return to automatic updates.
+- **Say hello.** Move across Byte’s desk, hover over the plant or mug, then click Byte for a wave. Click the speech bubble to return to automatic updates. In `F1`, **Byte reactions** works independently of **Smooth updates**.
 - **Tune the display.** Press `F1` to set the sampling interval, adjust motion or see license notices. `Space` pauses sampling.
 
 **Hardware sensors.** The CPU panel shows temperature only when a reading is available. Press `F1` for sensor status or `4` for power sources. WinRes can read [optional HWiNFO sensors](docs/Guide.md#cpu-temperature-and-system-power). Whole-system watts require a supported meter or a discharging battery. **CPU + GPU** is a component subtotal. Process watts are estimates.

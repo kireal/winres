@@ -8,13 +8,17 @@ use crate::telemetry::{
 use eframe::App as _;
 
 fn fixture() -> (egui::Context, App) {
+    fixture_with_still(true)
+}
+
+fn fixture_with_still(still: bool) -> (egui::Context, App) {
     let ctx = egui::Context::default();
     let opts = Launch {
         size: [1760., 930.],
         view: String::new(),
         snapshot: Some("unused".into()),
         after: Duration::from_secs(30),
-        still: true,
+        still,
         counters_only: true,
         private: false,
     };
@@ -645,10 +649,140 @@ fn labels(frame: &FullOutput) -> impl Iterator<Item = (&str, Rect)> {
     text_in(&frame.shapes)
 }
 
+// Inspect the rendered sprite and its overlay in the full window. A test of
+// the portrait alone would miss a switch disabled by the enclosing panel.
+fn portrait(frame: &FullOutput) -> (Rect, usize, usize) {
+    let (area, pose) = frame
+        .shapes
+        .iter()
+        .find_map(|item| {
+            let Shape::Mesh(mesh) = &item.shape else {
+                return None;
+            };
+            if mesh.texture_id == TextureId::default() || mesh.vertices.len() != 4 {
+                return None;
+            }
+            let r = mesh.calc_bounds();
+            (r.width() >= 280. && (r.height() - r.width() * 56. / 160.).abs() < 1.)
+                .then(|| (r, (mesh.vertices[0].uv.y * 5.).round() as usize))
+        })
+        .expect("Byte's portrait should be on screen");
+    let overlay = frame
+        .shapes
+        .iter()
+        .filter_map(|item| match &item.shape {
+            Shape::Mesh(m) if item.clip_rect == area && m.texture_id == TextureId::default() => {
+                Some(m.vertices.len())
+            }
+            _ => None,
+        })
+        .sum();
+    (area, pose, overlay)
+}
+
+#[test]
+fn byte_reacts_independently_of_smooth_charts_in_both_layouts() {
+    for size in [vec2(1510., 1220.), vec2(960., 630.)] {
+        let (ctx, mut app) = fixture_with_still(false);
+        app.motion = false;
+        app.schedule.millis = 5000;
+        app.window = 3600;
+        app.byte.enabled = true;
+        if size.x < 1300. {
+            app.dialog = Some(Dialog::Guide);
+        }
+        for _ in 0..3 {
+            let _ = render(&ctx, &mut app, size, vec![Event::PointerGone]);
+        }
+        let (area, _, idle) = portrait(&render(&ctx, &mut app, size, vec![]));
+        let pos = area.center();
+        let moved = |p| vec![Event::PointerMoved(p)];
+        let (_, pose, waving) = portrait(&render(&ctx, &mut app, size, moved(pos)));
+        assert_eq!(pose, 1, "Byte should wave at {size:?}");
+        assert!(waving > idle);
+        let press = |pressed| {
+            vec![Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            }]
+        };
+        let _ = render(&ctx, &mut app, size, press(true));
+        let (_, pose, greeting) = portrait(&render(&ctx, &mut app, size, press(false)));
+        assert_eq!(pose, 1);
+        assert!(greeting > waving, "click should add the heart");
+        assert_eq!(app.transition, 1.);
+        assert_eq!(app.schedule.millis, 5000);
+    }
+}
+
+#[test]
+fn byte_reactions_can_be_switched_off_without_changing_charts() {
+    let (ctx, mut app) = fixture_with_still(false);
+    let size = vec2(960., 630.);
+    app.motion = true;
+    app.dialog = Some(Dialog::Settings);
+    for _ in 0..3 {
+        let _ = render(&ctx, &mut app, size, vec![]);
+    }
+    let settings = render(&ctx, &mut app, size, vec![]);
+    for hint in [
+        "Animate charts and meters.",
+        "Follow the pointer and wave on click.",
+    ] {
+        let bounds = labels(&settings).find(|(s, _)| *s == hint).unwrap().1;
+        let center = ctx.content_rect().center().x;
+        let edge = if bounds.left() < center {
+            center - 18.
+        } else {
+            center + 303.
+        };
+        assert!(bounds.right() < edge - 48., "Hint overlaps its switch");
+    }
+    let pos = labels(&settings)
+        .find(|(s, _)| *s == "Byte reactions")
+        .unwrap()
+        .1
+        .center();
+    assert!(app.byte_reactions);
+    for pressed in [true, false] {
+        let _ = render(
+            &ctx,
+            &mut app,
+            size,
+            vec![
+                Event::PointerMoved(pos),
+                Event::PointerButton {
+                    pos,
+                    button: PointerButton::Primary,
+                    pressed,
+                    modifiers: Modifiers::NONE,
+                },
+            ],
+        );
+    }
+    assert!(app.motion && !app.byte_reactions);
+    app.dialog = Some(Dialog::Guide);
+    for _ in 0..3 {
+        let _ = render(&ctx, &mut app, size, vec![]);
+    }
+    let (area, _, _) = portrait(&render(&ctx, &mut app, size, vec![]));
+    let (_, pose, overlay) = portrait(&render(
+        &ctx,
+        &mut app,
+        size,
+        vec![Event::PointerMoved(area.center())],
+    ));
+    assert_eq!((pose, overlay), (0, 0));
+    let (_, still) = fixture_with_still(true);
+    assert!(!still.motion && !still.byte_reactions);
+}
+
 #[test]
 fn byte_keeps_the_selected_app_when_greeted_and_can_return_to_highlights() {
     use crate::patterns::{Finding, Kind, Reports};
-    let (ctx, mut app) = fixture();
+    let (ctx, mut app) = fixture_with_still(false);
     let size = vec2(1300., 630.);
     app.motion = true;
     app.byte.enabled = true;

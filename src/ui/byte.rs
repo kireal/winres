@@ -331,7 +331,7 @@ impl Byte {
         }
     }
 
-    pub fn draw(&mut self, ui: &mut Ui, r: Rect, motion: bool, paused: bool) -> bool {
+    pub fn draw(&mut self, ui: &mut Ui, r: Rect, reactions: bool, paused: bool) -> bool {
         if !ui.input(|i| i.pointer.primary_down()) {
             self.refresh();
         }
@@ -369,7 +369,7 @@ impl Byte {
         );
         if self
             .scene
-            .show(ui, scene, self.speech.pose, &self.report, motion, paused)
+            .show(ui, scene, self.speech.pose, &self.report, reactions, paused)
             && self.talk == Conversation::Auto
         {
             self.cycle();

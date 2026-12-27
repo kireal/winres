@@ -93,12 +93,9 @@ jobs:
           cat > notes.md <<'NOTES'
           **Windows x64** · Download **WinRes.exe** below and open it. No installer or administrator access is required. This build is unsigned. Tested on Windows 11 x64 with OpenGL graphics.
 
-          - Open **Byte → App Patterns** to spot rising memory or CPU use, repeated CPU bursts, sustained load and heavy transfers. Try “Which apps are growing?” or “CPU for example.exe”. History stays in memory for the current run and clears on exit.
-          - Move over Byte’s desk and click for a wave. Click the speech bubble to resume automatic updates.
-          - CPU and Power have full-width graphs. Hover over the meter strip above Power to inspect a single CPU thread.
-          - Hover over any dashboard graph. The readout stays in place when the numbers, units and timestamps change.
-          - Click a graph to compare the selected sample with the current reading in the table below. Gaps are labelled **No sample**.
-          - CPU temperature appears only when available. Press **F1** for [sensor status and setup](https://github.com/kireal/winres/blob/main/docs/Guide.md#cpu-temperature-and-system-power).
+          - Charts now connect measured points across missed updates and pauses. Hover still shows **No sample** wherever a reading is missing. Paused time stays out of averages.
+          - Byte responds to your pointer with **Smooth updates** off, even at five-second refresh intervals. Try the plant, keyboard and mug, then click Byte for a wave and a heart.
+          - **F1 → Byte reactions** controls the portrait independently. It starts enabled for existing settings. The `--still` option starts with both kinds of motion off.
 
           The portable ZIP includes the EXE, icon, guide and license notices. SHA256SUMS.txt covers the standalone EXE and both WinRes ZIPs. [Check your download](https://github.com/kireal/winres/blob/main/docs/Guide.md#check-your-download).
           NOTES

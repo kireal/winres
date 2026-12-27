@@ -62,10 +62,7 @@ impl App {
                 .show(ctx, |ui| {
                     let (r, _) =
                         ui.allocate_exact_size(vec2(340.0, dims.y.min(835.)), Sense::hover());
-                    if self
-                        .byte
-                        .draw(ui, r, self.motion && !self.private, self.schedule.paused)
-                    {
+                    if self.draw_byte(ui, r) {
                         ui.close();
                     }
                 });
@@ -287,15 +284,27 @@ impl App {
             self.schedule.gpu_sensors = !self.schedule.gpu_sensors;
             self.monitor.change(self.schedule);
         }
+        let mid = r.center().x;
+        vline(p, mid, y + 196., 42., LINE);
         if toggle(
             ui,
-            r,
+            r.with_max_x(mid - 18.),
             y + 217.0,
             "Smooth updates",
-            "Ease charts and meters between readings. Turn off to reduce redraws.",
+            "Animate charts and meters.",
             self.motion,
         ) {
             self.motion = !self.motion;
+        }
+        if toggle(
+            ui,
+            r.with_min_x(mid + 18.),
+            y + 217.0,
+            "Byte reactions",
+            "Follow the pointer and wave on click.",
+            self.byte_reactions,
+        ) {
+            self.byte_reactions = !self.byte_reactions;
         }
         let y = y + 54.0;
         hline(p, x, y + 193.0, r.width(), LINE);
