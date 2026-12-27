@@ -92,9 +92,34 @@ fn main() -> eframe::Result {
         persist_window: false,
         ..Default::default()
     };
-    eframe::run_native(
+    let result = eframe::run_native(
         "WinRes",
         options,
         Box::new(move |cc| Ok(Box::new(ui::App::new(&cc.egui_ctx, launch)?))),
-    )
+    );
+    // A GUI executable has no console. Explain startup failures, including
+    // unsupported OpenGL drivers, even when the renderer has not initialized.
+    if !capture && let Err(error) = &result {
+        use windows_sys::{
+            Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW},
+            core::w,
+        };
+        let text: Vec<u16> = format!(
+            "WinRes could not open its window.\n\n{error}\n\n\
+             If the error mentions OpenGL, check your display driver and graphics support."
+        )
+        .encode_utf16()
+        .chain([0])
+        .collect();
+        // SAFETY: Both strings remain valid and NUL-terminated for the synchronous call.
+        unsafe {
+            MessageBoxW(
+                std::ptr::null_mut(),
+                text.as_ptr(),
+                w!("WinRes"),
+                MB_OK | MB_ICONERROR,
+            );
+        }
+    }
+    result
 }

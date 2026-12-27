@@ -9,7 +9,7 @@ The interface uses [Jersey 10](https://github.com/google/fonts/tree/main/ofl/jer
 ## Windows data path
 
 - The host thread reads Windows processor, memory, process, disk and network statistics. The process snapshot uses PID plus creation time to detect reuse. The optional extension is accepted only for recognized record layouts. [Microsoft system information](https://learn.microsoft.com/en-us/windows/win32/api/winternl/nf-winternl-ntquerysysteminformation) and [System Informer structure definitions](https://github.com/winsiderss/systeminformer/blob/master/phnt/include/ntexapi.h).
-- Interface counters use stable LUIDs. The total favors hardware interfaces to reduce double counting of virtual routes. Disk rates prefer physical disk counters. [Windows IP Helper](https://learn.microsoft.com/en-us/windows/win32/api/netioapi/nf-netioapi-getiftable2) and [Performance Data Helper](https://learn.microsoft.com/en-us/windows/win32/perfctrs/using-the-pdh-functions-to-consume-counter-data).
+- Interface counters use stable LUIDs. The total favors hardware interfaces to reduce double counting of virtual routes. Disk rates prefer physical disk counters. A separate worker checks local fixed-drive capacity every 30 seconds so an unresponsive drive cannot block the sampling loop. [Windows IP Helper](https://learn.microsoft.com/en-us/windows/win32/api/netioapi/nf-netioapi-getiftable2) and [Performance Data Helper](https://learn.microsoft.com/en-us/windows/win32/perfctrs/using-the-pdh-functions-to-consume-counter-data).
 - GPU usage comes from Windows engine counters matched to DXGI devices. Groups combine process activity by engine before choosing the busiest engine. Shared graphics allocations may be charged to multiple owners. [Microsoft’s GPU accounting guide](https://devblogs.microsoft.com/directx/gpus-in-the-task-manager/).
 - Optional driver queries supply clocks, temperature, fan and board power where supported. [NVIDIA NVML](https://docs.nvidia.com/deploy/nvml-api/latest/api/group__nvmlDeviceQueries.html) and [AMD ADL SDK](https://github.com/GPUOpen-LibrariesAndSDKs/display-library).
 - CPU power uses Windows meter readings. Package and physical core meters may overlap. The component subtotal excludes integrated GPU power and requires readings from every detected discrete board. [Windows Energy Meter Interface](https://learn.microsoft.com/en-us/windows-hardware/drivers/powermeter/energy-meter-interface).
@@ -22,9 +22,9 @@ The journal is bounded by time and count. It stores compact readings and the lea
 - A busy period needs at least 20 consecutive seconds at 80% CPU, 85% GPU, 85% RAM or 90% VRAM. Byte reports the longest qualifying run for each metric.
 - A transfer burst must reach three times the previous average over 15 to 60 observed seconds. Minimum rates are 0.5 MiB/s for network traffic and 8 MiB/s for disk traffic.
 - A RAM change becomes a highlight after 30 seconds if it reaches both 512 MiB and 2.5% of usable memory. A change in memory use alone cannot diagnose a leak.
-- Byte compares the most recent minute with the preceding minute when both have at least 55 seconds of data. A difference of 22 percentage points can lead the recap.
-- **Top apps** adds up the intervals in which an individual process ranked first in CPU or main GPU use. The executable name with the longest lead wins each category. There is no claim about what that program was doing.
-- Energy is a numerical estimate from watts multiplied by observed seconds and divided by 3,600. Gaps longer than 7.5 seconds, resumption baselines and incompatible power scopes are excluded. Temperature peaks follow the main graphics adapter when multiple devices are available.
+- Byte compares the most recent minute with the preceding minute when both have at least 55 seconds of data. A difference of at least 22 percentage points can lead the recap when there is no sustained event, RAM change or transfer burst to report.
+- **Top apps** adds up the intervals in which an individual process ranked first in CPU or main GPU use. The executable name with the longest lead wins each category. For a sustained event, Byte calculates a separate leader over that event alone. Disk attribution sums bytes recorded while each executable led the read or write counter. This is a lower bound on its activity.
+- Energy is a numerical estimate from watts multiplied by observed seconds and divided by 3,600. Byte excludes gaps longer than 7.5 seconds and resumption baselines. It selects one meter for the window, preferring the broadest scope with at least half the coverage of the best-observed meter. It never adds energy from incompatible meters. GPU statistics and temperature peaks follow the most recently observed main adapter.
 
 ## Rendering and verification
 
@@ -41,6 +41,8 @@ The second benchmark starts the actual Windows collectors and Byte, then measure
 ```powershell
 cargo test --release --locked ui::tests::measure_live_monitor -- --ignored --nocapture --test-threads=1
 ```
+
+On Windows builds that expose the recognized 64-bit process layout, run `cargo test --locked live_process_extension_reports_disk_and_network -- --ignored` to check support for separate disk and network counters.
 
 The regular tests cover device identity, resets, grouping, filters, sampling gaps, helper timeouts, simulated HWiNFO data, display scaling, chart geometry, keyboard navigation and a synthetic hour of activity.
 

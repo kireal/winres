@@ -4,18 +4,21 @@
     Check, build and package the portable Windows x64 version of WinRes.
 .EXAMPLE
     .\build.ps1 -Check
+.EXAMPLE
+    .\build.ps1 -Check -OutputDirectory .\dist\preview
 #>
 [CmdletBinding()]
 param(
     [switch] $Check,
-    [ValidateRange(1,128)] [int] $Jobs = 6
+    [ValidateRange(1,128)] [int] $Jobs = 6,
+    [ValidateNotNullOrEmpty()] [string] $OutputDirectory = (Join-Path $PSScriptRoot 'dist')
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
 $target = 'x86_64-pc-windows-msvc'
-$dist = Join-Path $root 'dist'
+$dist = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputDirectory)
 $oldFlags = $env:CARGO_ENCODED_RUSTFLAGS
 $oldPath = $env:Path
 
@@ -127,9 +130,17 @@ try {
     $source = Join-Path $dist 'WinRes-source.zip'
     Add-Type -AssemblyName System.IO.Compression
     Add-Type -AssemblyName System.IO.Compression.FileSystem
-    New-VerifiedPackage -Base $dist -Destination $package -Files @(
+    $portableFiles = @(
         'WinRes.exe', 'WinRes.ico', 'README.md', 'CONTRIBUTING.md', 'LICENSE', 'docs/WinRes.png', 'docs/Sources.md', 'docs/Guide.md', 'THIRD-PARTY.txt'
     )
+    $sysroot = (& rustc.exe --print sysroot)
+    if ($LASTEXITCODE -ne 0) { throw 'Unable to locate the Rust toolchain' }
+    $runtimeNotices = Join-Path $sysroot 'share\doc\rust\COPYRIGHT-library.html'
+    if (Test-Path -LiteralPath $runtimeNotices -PathType Leaf) {
+        Copy-Item -LiteralPath $runtimeNotices -Destination (Join-Path $dist 'RUST-LIBRARY.html') -Force
+        $portableFiles += 'RUST-LIBRARY.html'
+    }
+    New-VerifiedPackage -Base $dist -Destination $package -Files $portableFiles
     $sourceFiles = @(
         '.gitattributes', '.github/workflows/windows.yml', 'CONTRIBUTING.md', 'LICENSE', 'THIRD-PARTY.txt',
         '.gitignore', 'Cargo.toml', 'Cargo.lock', 'build.rs', 'build.ps1', 'scripts/Notices.ps1',
@@ -138,10 +149,18 @@ try {
         'assets/fonts/Geist-Medium.ttf', 'assets/fonts/geist-OFL.txt',
         'assets/fonts/Jersey10-Regular.ttf', 'assets/fonts/jersey10-OFL.txt',
         'assets/fonts/JetBrainsMono-Medium.ttf', 'assets/fonts/jetbrainsmono-OFL.txt',
-        'assets/licenses/accesskit-LICENSE.chromium'
+        'assets/licenses/accesskit-LICENSE.chromium', 'assets/licenses/rust-LICENSE-MIT'
     )
-    $sourceFiles += Get-ChildItem -LiteralPath (Join-Path $root 'src') -Recurse -File -Filter '*.rs' |
-        Sort-Object FullName | ForEach-Object { $_.FullName.Substring($root.Length + 1).Replace('\','/') }
+    if (Test-Path -LiteralPath (Join-Path $root '.git')) {
+        # Exclude untracked experiments when packaging a working checkout.
+        $modules = & git.exe ls-files --cached -- 'src/*.rs'
+        if ($LASTEXITCODE -ne 0 -or -not $modules) { throw 'Unable to enumerate tracked Rust modules.' }
+        $sourceFiles += $modules
+    } else {
+        # The published source ZIP is also a standalone build input.
+        $sourceFiles += Get-ChildItem -LiteralPath (Join-Path $root 'src') -Recurse -File -Filter '*.rs' |
+            Sort-Object FullName | ForEach-Object { $_.FullName.Substring($root.Length + 1).Replace('\','/') }
+    }
     New-VerifiedPackage -Base $root -Destination $source -Files $sourceFiles
     $checksums = foreach ($file in @($exe, $package, $source)) {
         $hash = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant()

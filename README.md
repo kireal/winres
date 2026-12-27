@@ -6,9 +6,11 @@ A pixel-art resource monitor for **Windows x64**, written in Rust. Follow live C
 
 **[Download WinRes.exe](https://github.com/kireal/winres/releases/latest/download/WinRes.exe)** · [Portable ZIP](https://github.com/kireal/winres/releases/latest/download/WinRes-windows-x64.zip) · [Releases and checksums](https://github.com/kireal/winres/releases/latest)
 
-Open the EXE directly. No installer, administrator access or account is needed. The executable is unsigned.
+Open the EXE directly. No installer, administrator access or account is needed. Tested on Windows 11 x64 with OpenGL graphics. The build is unsigned. [Check your download](docs/Guide.md#check-your-download).
 
 ![WinRes with six resource panels, Byte’s activity recap and a sortable process table](docs/WinRes.png)
+
+*WinRes showing 30 minutes of simulated activity. The readings, process names and icons in this preview are examples.*
 
 ## Try it
 

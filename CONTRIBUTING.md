@@ -19,7 +19,7 @@ cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
 ```
 
-The full local check is `.\build.ps1 -Check`. It also builds the standalone executable and verifies both ZIP archives. The two opt-in benchmarks and their limits are described in [the technical notes](docs/Sources.md).
+The full local check is `.\build.ps1 -Check`. It also builds the standalone executable and verifies both ZIP archives. If the previous build is running, use `.\build.ps1 -Check -OutputDirectory .\dist\preview`. When working in a Git checkout, stage new Rust modules before packaging so they appear in the source ZIP. The two opt-in benchmarks and their limits are described in [the technical notes](docs/Sources.md).
 
 ## Send a change
 

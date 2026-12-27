@@ -31,6 +31,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
       - name: Prepare Rust and verify release version
         shell: pwsh
         run: |
@@ -38,6 +39,8 @@ jobs:
           if ($LASTEXITCODE) { throw "Rust installation failed" }
           rustc --version
           if ($env:GITHUB_REF_TYPE -eq 'tag') {
+            git merge-base --is-ancestor HEAD refs/remotes/origin/main
+            if ($LASTEXITCODE) { throw "Release commits must be on main" }
             $project = cargo metadata --no-deps --format-version 1 --locked | ConvertFrom-Json
             $version = $project.packages[0].version
             if ($env:GITHUB_REF_NAME -cne "v$version" -or $version -notmatch '^\d+\.\d+\.\d+$') {
@@ -88,11 +91,11 @@ jobs:
           set -euo pipefail
           sha256sum --check SHA256SUMS.txt
           cat > notes.md <<'NOTES'
-          **Windows x64** · Download **WinRes.exe** below and open it. No installer or administrator access is required. This build is unsigned.
+          **Windows x64** · Download **WinRes.exe** below and open it. No installer or administrator access is required. This build is unsigned. Tested on Windows 11 x64 with OpenGL graphics.
 
           Press **B** to ask Byte about recent activity or **F1** for settings and shortcuts. History stays in memory and starts when you open WinRes. Power readings depend on available sensors.
 
-          The portable ZIP includes the EXE, icon, guide and license notices. SHA256SUMS.txt covers the standalone EXE and both WinRes ZIPs.
+          The portable ZIP includes the EXE, icon, guide and license notices. SHA256SUMS.txt covers the standalone EXE and both WinRes ZIPs. [Check your download](https://github.com/kireal/winres/blob/main/docs/Guide.md#check-your-download).
           NOTES
           gh release create "$GITHUB_REF_NAME" \
             --repo "$GITHUB_REPOSITORY" --verify-tag \

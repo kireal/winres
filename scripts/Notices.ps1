@@ -246,6 +246,12 @@ foreach ($heading in $headings) {
     $lines.AddRange($groups[$heading])
 }
 $lines.Add('')
+$lines.Add('RUST STANDARD LIBRARY')
+$runtimeLicense = Join-Path $root 'assets\licenses\rust-LICENSE-MIT'
+$lines.Add("  The Rust Project Contributors  MIT  $(Add-NoticeFile $runtimeLicense)")
+$lines.Add('  Full standard library credits accompany the portable ZIP when supplied by the toolchain.')
+$lines.Add('  https://github.com/rust-lang/rust/blob/main/LICENSE-MIT')
+$lines.Add('')
 $lines.Add("LICENSES AND NOTICES ($($texts.Count))")
 for ($i = 0; $i -lt $texts.Count; $i++) {
     $lines.Add('')
