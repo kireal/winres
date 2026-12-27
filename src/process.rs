@@ -63,7 +63,9 @@ impl Column {
     pub fn hint(self) -> &'static str {
         match self {
             Self::Name => "Executable name. Click a row for details.",
-            Self::Pid => "Windows process ID. Grouped rows use the lowest member ID when sorting.",
+            Self::Pid => {
+                "Windows process ID. Filters can match any member of an application group."
+            }
             Self::Cpu => "Share of total CPU capacity, normalized across logical processors.",
             Self::Ram => {
                 "Resident working set. Pages shared by processes may be counted more than once."
@@ -89,8 +91,12 @@ impl Column {
             Self::Threads => "Number of threads in the process or group.",
         }
     }
-    pub fn default_desc(self) -> bool {
-        !matches!(self, Self::Name | Self::Pid)
+    fn default_desc(self, grouped: bool) -> bool {
+        match self {
+            Self::Name => false,
+            Self::Pid => grouped, // Count replaces PID in the grouped table.
+            _ => true,
+        }
     }
 }
 
@@ -104,6 +110,9 @@ pub enum Identity {
 pub struct Row {
     pub name: String,
     pub pid: u32,
+    // Only multi-process groups allocate. Keep the lowest PID above for
+    // identity and icon lookup, and just the other IDs for grouped searches.
+    pub(crate) other_pids: Vec<u32>,
     pub started: u64,
     pub parent_pid: u32,
     pub count: u32,
@@ -146,13 +155,17 @@ impl Row {
             }
         }
         if other.pid < self.pid {
+            self.other_pids.push(self.pid);
             self.pid = other.pid;
             self.started = other.started;
+        } else {
+            self.other_pids.push(other.pid);
         }
         self.count += other.count;
         self.cpu = (self.cpu + other.cpu).min(100.0);
         self.memory += other.memory;
-        self.gpu = self.gpu.or(other.gpu);
+        // A sampler may report a process peak without its engine breakdown.
+        self.gpu = self.gpu.into_iter().chain(other.gpu).reduce(f32::max);
         self.rates_valid |= other.rates_valid;
         self.vram = add(self.vram, other.vram);
         self.gpu_shared = add(self.gpu_shared, other.gpu_shared);
@@ -195,23 +208,22 @@ impl Row {
 pub fn take_rows(data: &mut Sample) -> Vec<Row> {
     let processes = std::mem::take(&mut data.host.processes);
     let tracked_load = processes.iter().map(|p| p.cpu_pct).sum::<f32>();
-    // If all core meters are present, the package overhead is directly
-    // separable. Otherwise conservatively weight by total machine capacity.
+    // Complete core meters let us exclude package overhead. Either way,
+    // use total machine capacity, leaving idle power unassigned.
     let cpu_per_pct = data.power.cpu_watts.map(|package| {
-        if data.host.physical_cores > 0
+        let watts = if data.host.physical_cores > 0
             && data.power.core_watts.len() == data.host.physical_cores as usize
         {
-            let cores = data
-                .power
+            data.power
                 .core_watts
                 .iter()
                 .map(|(_, w)| *w)
                 .sum::<f32>()
-                .min(package);
-            cores / tracked_load.max(data.host.cpu_pct).max(0.01)
+                .min(package)
         } else {
-            package / tracked_load.max(100.0)
-        }
+            package
+        };
+        watts / tracked_load.max(100.0)
     });
     let board_scales: Vec<_> = data
         .gpu
@@ -242,6 +254,7 @@ pub fn take_rows(data: &mut Sample) -> Vec<Row> {
             Row {
                 name: p.name,
                 pid: p.pid,
+                other_pids: Vec::new(),
                 started: p.started,
                 parent_pid: p.parent_pid,
                 count: 1,
@@ -303,11 +316,11 @@ impl Default for Sort {
     }
 }
 impl Sort {
-    pub fn toggle(&mut self, column: Column) {
+    pub fn toggle(&mut self, column: Column, grouped: bool) {
         self.desc = if self.column == column {
             !self.desc
         } else {
-            column.default_desc()
+            column.default_desc(grouped)
         };
         self.column = column;
     }
@@ -385,18 +398,27 @@ impl Query {
     pub fn matches(&self, row: &Row) -> bool {
         let Some(terms) = &self.0 else { return false };
         let mut name = None;
-        let mut pid = None;
-        terms.iter().all(|term| match term {
-            Term::Text(t) => {
-                name.get_or_insert_with(|| row.name.to_lowercase())
-                    .contains(t)
-                    || (t.bytes().all(|b| b.is_ascii_digit())
-                        && pid.get_or_insert_with(|| row.pid.to_string()).contains(t))
-            }
-            Term::Compare(col, op, value) => row
-                .numeric(*col)
-                .is_some_and(|v| op.matches(*col, v, *value)),
-        })
+        // All ID constraints must hold for the same member. Resource filters
+        // still apply to the totals shown in the grouped row.
+        std::iter::once(row.pid)
+            .chain(row.other_pids.iter().copied())
+            .any(|pid| {
+                let mut digits = None;
+                terms.iter().all(|term| match term {
+                    Term::Text(t) => {
+                        name.get_or_insert_with(|| row.name.to_lowercase())
+                            .contains(t)
+                            || (t.bytes().all(|b| b.is_ascii_digit())
+                                && digits.get_or_insert_with(|| pid.to_string()).contains(t))
+                    }
+                    Term::Compare(Column::Pid, op, value) => {
+                        op.matches(Column::Pid, f64::from(pid), *value)
+                    }
+                    Term::Compare(col, op, value) => row
+                        .numeric(*col)
+                        .is_some_and(|v| op.matches(*col, v, *value)),
+                })
+            })
     }
 }
 
@@ -561,7 +583,7 @@ mod tests {
             } else {
                 assert_eq!(ord, Ordering::Less);
             }
-            sort.toggle(column);
+            sort.toggle(column, false);
             assert_eq!(sort.compare(&a, &b), Ordering::Greater, "{column:?}");
         }
     }
@@ -692,6 +714,51 @@ mod tests {
     }
 
     #[test]
+    fn grouped_gpu_keeps_the_highest_peak_when_engine_data_is_missing() {
+        let mut rows = [Some(12.0), None, Some(78.0)].map(|gpu| Row {
+            name: "demo.exe".into(),
+            gpu,
+            ..Default::default()
+        });
+        let engines = EngineReadings::new();
+        assert_eq!(group(&rows, &engines)[0].gpu, Some(78.0));
+        rows.reverse();
+        assert_eq!(group(&rows, &engines)[0].gpu, Some(78.0));
+        assert_eq!(group(&rows[1..2], &engines)[0].gpu, None);
+    }
+
+    #[test]
+    fn core_and_package_estimates_leave_idle_capacity_unassigned() {
+        let mut s = Sample::default();
+        s.host.physical_cores = 2;
+        s.host.cpu_pct = 2.0;
+        s.power.cpu_watts = Some(20.0);
+        s.power.core_watts = vec![("Core 0".into(), 2.0), ("Core 1".into(), 3.0)];
+        for pid in [100, 200] {
+            s.host.processes.push(ProcessSample {
+                pid,
+                rates_valid: true,
+                cpu_pct: 1.0,
+                ..Default::default()
+            });
+        }
+        let mut incomplete = s.clone();
+        incomplete.power.core_watts.pop();
+        assert_eq!(take_rows(&mut incomplete)[0].cpu_watts, Some(0.2));
+        assert_eq!(take_rows(&mut s.clone())[0].cpu_watts, Some(0.05));
+
+        // Sampling skew can put the sum over 100%. Never exceed the
+        // measured core total, even when that sum exceeds the package.
+        s.power.cpu_watts = Some(4.0);
+        for p in &mut s.host.processes {
+            p.cpu_pct = 80.0;
+        }
+        let rows = take_rows(&mut s);
+        assert_eq!(rows[0].cpu_watts, Some(2.0));
+        assert_eq!(rows[1].cpu_watts, Some(2.0));
+    }
+
+    #[test]
     fn estimates_never_exceed_the_measured_rails() {
         let mut s = Sample::default();
         let mut gpu = GpuAdapter {
@@ -727,6 +794,7 @@ mod tests {
         cpu_only.gpu_watts = None;
         assert_eq!(cpu_only.numeric(Column::Power), Some(25.0));
         assert!(!Query::new("gpuw=0").matches(&cpu_only));
+        assert!(!Query::new("gpuw<3").matches(&cpu_only));
         let mut gpu_only = all[0].clone();
         gpu_only.cpu_watts = None;
         assert_eq!(gpu_only.numeric(Column::Power), Some(200.0));

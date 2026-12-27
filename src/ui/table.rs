@@ -135,16 +135,21 @@ impl Table {
     }
 
     pub fn cycle_sort(&mut self, reverse: bool) {
-        self.power_view = Some(self.power_column());
-        if reverse {
-            self.sort.desc = !self.sort.desc;
+        let column = if reverse {
+            self.sort.column
         } else {
             let i = Column::ALL
                 .iter()
                 .position(|c| *c == self.sort.column)
                 .unwrap_or(0);
-            self.sort.toggle(Column::ALL[(i + 1) % Column::ALL.len()]);
-        }
+            Column::ALL[(i + 1) % Column::ALL.len()]
+        };
+        self.sort_by(column);
+    }
+
+    fn sort_by(&mut self, column: Column) {
+        self.power_view = Some(self.power_column());
+        self.sort.toggle(column, self.grouped);
         self.reset_scroll = true;
         self.refresh();
     }
@@ -388,14 +393,7 @@ impl Table {
                 });
             }
             if response.on_hover_text(hint).clicked() {
-                self.power_view = Some(self.power_column());
-                let previous = self.sort.column;
-                self.sort.toggle(col);
-                if col == Column::Pid && self.grouped && previous != col {
-                    self.sort.desc = true;
-                }
-                self.reset_scroll = true;
-                self.refresh();
+                self.sort_by(col);
             }
         }
 
@@ -626,6 +624,79 @@ fn value_cell(p: &Painter, r: Rect, row: &Row, col: Column, small: bool, sorted:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn sample_table() -> Table {
+        let mut table = Table::default();
+        for (pid, name) in [
+            (1234, "single.exe"),
+            (8796, "Editor64.exe"),
+            (1111, "editor64.exe"),
+            (5123, "Editor64.EXE"),
+        ] {
+            table.rows.push(Row {
+                pid,
+                started: u64::from(pid),
+                name: name.into(),
+                count: 1,
+                memory: 1024,
+                ..Default::default()
+            });
+        }
+        table
+    }
+
+    #[test]
+    fn grouped_queries_match_one_member_and_the_displayed_group_totals() {
+        let mut table = sample_table();
+        table.toggle_grouping();
+        for text in [
+            "8796",
+            "pid=1111",
+            "edit pid=5123",
+            "796 pid>=8000 ram=3k",
+            "64 pid>5000 pid<5200",
+        ] {
+            table.search(text.into());
+            assert_eq!(table.order, [1], "{text}");
+            let group = &table.active()[1];
+            assert_eq!((group.pid, group.started, group.count), (1111, 1111, 3));
+        }
+        for text in [
+            "pid=1111 pid=8796",
+            "pid>5200 pid<8000",
+            "8796 pid=5123",
+            "8796 1111",
+            "pid=5123 ram<2k",
+        ] {
+            table.search(text.into());
+            assert!(table.order.is_empty(), "{text}");
+        }
+        table.toggle_grouping();
+        assert_eq!(table.order, [3]);
+    }
+
+    #[test]
+    fn keyboard_and_header_share_count_and_pid_sort_defaults() {
+        let mut table = sample_table();
+        table.toggle_grouping();
+        table.sort_by(Column::Name);
+        table.cycle_sort(false);
+        assert_eq!(table.sort.column, Column::Pid);
+        assert_eq!(table.order, [1, 0]);
+        table.cycle_sort(true);
+        assert_eq!(table.order, [0, 1]);
+        table.sort_by(Column::Name);
+        table.sort_by(Column::Pid);
+        assert_eq!(table.order, [1, 0]);
+        table.sort_by(Column::Pid);
+        assert_eq!(table.order, [0, 1]);
+
+        table.toggle_grouping();
+        table.sort_by(Column::Name);
+        table.cycle_sort(false);
+        assert_eq!(table.order, [2, 0, 3, 1]);
+    }
+
     #[test]
     fn grouping_is_lazy_and_keeps_the_engines_from_the_displayed_sample() {
         use crate::telemetry::host::ProcessSample;

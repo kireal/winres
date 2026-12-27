@@ -54,12 +54,13 @@ pub struct Sample {
 }
 
 impl Sample {
-    /// Sum discrete boards only if each one reports its draw. An APU may be
-    /// part of the CPU package and must never be added to package power.
+    /// Sum the available sensor on each discrete GPU only if all report.
+    /// This can include ASIC or unspecified GPU power as well as full board
+    /// power. Exclude APUs because package power may already include them.
     pub fn board_watts(&self) -> Option<f32> {
-        let mut boards = self.gpu.adapters.iter().filter(|a| a.dedicated).peekable();
-        boards.peek()?;
-        boards.map(|a| a.power_w).sum()
+        let mut discrete = self.gpu.adapters.iter().filter(|a| a.dedicated).peekable();
+        discrete.peek()?;
+        discrete.map(|a| a.power_w).sum()
     }
 
     pub fn power_reading(&self) -> (Rail, Option<f32>) {
@@ -100,13 +101,16 @@ impl Sample {
             {
                 continue;
             }
-            if let Some((power, temp)) = self.power.gpu_fallback(name) {
+            if let Some(fallback) = self.power.gpu_fallback(name) {
                 let adapter = &mut gpus[i];
-                if adapter.dedicated && adapter.power_w.is_none() && power.is_some() {
-                    adapter.power_w = power;
-                    adapter.power_source = Some("HWiNFO");
+                if adapter.dedicated
+                    && adapter.power_w.is_none()
+                    && let Some((watts, source)) = fallback.power
+                {
+                    adapter.power_w = Some(watts);
+                    adapter.power_source = Some(source);
                 }
-                adapter.temp_c = adapter.temp_c.or(temp);
+                adapter.temp_c = adapter.temp_c.or(fallback.temp_c);
             }
         }
     }

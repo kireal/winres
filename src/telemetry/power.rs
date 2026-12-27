@@ -27,17 +27,15 @@ pub struct PowerSample {
 }
 
 impl PowerSample {
-    /// (watts, °C) for a uniquely matching HWiNFO adapter. Use only to fill
-    /// missing readings on a uniquely named DXGI adapter. For an APU the GPU
-    /// watts may duplicate package power, so only use watts on discrete GPUs.
-    pub fn gpu_fallback(&self, adapter_name: &str) -> Option<(Option<f32>, Option<f32>)> {
+    /// Only fill missing readings on a uniquely named DXGI adapter. For an
+    /// APU the GPU watts may duplicate package power.
+    pub(super) fn gpu_fallback(&self, adapter_name: &str) -> Option<&hwinfo::Gpu> {
         let mut matches = self
             .hwinfo_gpus
             .iter()
             .filter(|gpu| gpu.model.eq_ignore_ascii_case(adapter_name.trim()));
         let gpu = matches.next()?;
-        (matches.next().is_none() && (gpu.watts.is_some() || gpu.temp_c.is_some()))
-            .then_some((gpu.watts, gpu.temp_c))
+        (matches.next().is_none() && (gpu.power.is_some() || gpu.temp_c.is_some())).then_some(gpu)
     }
 }
 

@@ -116,12 +116,71 @@ fn matches_only_unique_gpu_models_and_prefers_board_power() {
         hwinfo_gpus: parse(&data, NOW).unwrap().gpus,
         ..Default::default()
     };
-    assert_eq!(
-        sample.gpu_fallback("nvidia geforce rtx 5090"),
-        Some((Some(74.0), Some(42.0)))
+    let gpu = sample.gpu_fallback("nvidia geforce rtx 5090").unwrap();
+    assert_eq!(gpu.power, Some((74.0, "HWiNFO board")));
+    assert_eq!(gpu.temp_c, Some(42.0));
+    assert!(sample.gpu_fallback("RTX 5090").is_none());
+    assert!(sample.gpu_fallback("Radeon RX 7800 XT").is_none());
+}
+
+#[test]
+fn gpu_scope_survives_merge_without_changing_native_or_system_readings() {
+    use crate::telemetry::{Rail, Sample, gpu::GpuAdapter};
+    let data = fixture(
+        2,
+        &["GPU [#0]: Graphics"],
+        &[
+            (0, "Total Board Power", "W", 74.0),
+            (0, "GPU ASIC Power", "W", 55.0),
+            (0, "GPU Temperature", "°C", 42.0),
+        ],
     );
-    assert_eq!(sample.gpu_fallback("RTX 5090"), None);
-    assert_eq!(sample.gpu_fallback("Radeon RX 7800 XT"), None);
+    let mut sample = Sample::default();
+    sample.power.hwinfo_connected = true;
+    sample.power.cpu_watts = Some(30.0);
+    sample.power.hwinfo_gpus = parse(&data, NOW).unwrap().gpus;
+    assert_eq!(
+        sample.power.hwinfo_gpus[0].power,
+        Some((74.0, "HWiNFO board"))
+    );
+    sample.gpu.adapters.push(GpuAdapter {
+        name: "Graphics".into(),
+        dedicated: true,
+        ..Default::default()
+    });
+    for (label, expected) in [
+        ("Total Board Power", "HWiNFO board"),
+        ("GPU Total Board Power", "HWiNFO board"),
+        ("GPU ASIC Power", "HWiNFO ASIC"),
+        ("GPU Power", "HWiNFO GPU"),
+    ] {
+        let mut reading = sample.clone();
+        let data = fixture(2, &["GPU [#0]: Graphics"], &[(0, label, "W", 53.0)]);
+        reading.power.hwinfo_gpus = parse(&data, NOW).unwrap().gpus;
+        reading.merge_sensors();
+        let gpu = &reading.gpu.adapters[0];
+        assert_eq!(gpu.power_source, Some(expected));
+        assert_eq!(gpu.power_w, Some(53.0));
+        assert_eq!(reading.power_reading(), (Rail::Components, Some(83.0)));
+        assert_eq!(reading.power.total_watts, None);
+    }
+    // Native power remains authoritative even if HWiNFO fills temperature.
+    for source in ["AMD ADL ASIC", "AMD ADL board", "NVIDIA NVML"] {
+        let mut native = sample.clone();
+        native.gpu.adapters[0].power_source = Some(source);
+        native.gpu.adapters[0].power_w = Some(63.0);
+        native.merge_sensors();
+        let gpu = &native.gpu.adapters[0];
+        assert_eq!(gpu.power_source, Some(source));
+        assert_eq!(gpu.power_w, Some(63.0));
+        assert_eq!(gpu.temp_c, Some(42.0));
+    }
+    sample.gpu.adapters[0].dedicated = false;
+    sample.merge_sensors();
+    let apu = &sample.gpu.adapters[0];
+    assert_eq!(apu.temp_c, Some(42.0));
+    assert_eq!((apu.power_w, apu.power_source), (None, None));
+    assert_eq!(sample.power_reading(), (Rail::Package, Some(30.0)));
 }
 
 #[test]

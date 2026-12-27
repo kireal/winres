@@ -1,6 +1,7 @@
 //! Windows host counters. All sizes are bytes and all *_bps rates are bytes/s.
 //! Create and use the sampler on the same background thread as its PDH query.
 
+mod capacity;
 mod hardware;
 mod network;
 mod processes;
@@ -19,6 +20,7 @@ pub struct HostSample {
     /// One entry per logical processor in processor group / CPU order.
     pub cores: Vec<f32>,
     pub physical_cores: u32,
+    /// Estimated active frequency. Zero when performance data is unavailable.
     pub freq_mhz: u32,
     pub uptime_secs: u64,
     pub memory: MemorySample,
@@ -55,6 +57,8 @@ pub struct NetworkSample {
 pub struct InterfaceSample {
     pub name: String,
     pub description: String,
+    /// This adapter has an uninterrupted pair of byte counter readings.
+    pub valid: bool,
     pub down_bps: u64,
     pub up_bps: u64,
     pub received: u64,
@@ -196,7 +200,9 @@ mod tests {
         let first = sampler.sample();
         assert!(!first.cores.is_empty());
         assert!(!first.cpu_valid && !first.processes_valid);
+        assert_eq!(first.freq_mhz, 0);
         assert!(!first.network.valid && !first.disk.valid);
+        assert!(first.network.interfaces.iter().all(|n| !n.valid));
         assert!(first.disk.drives.iter().all(|d| !d.valid));
         assert!(first.memory.total > 0 && first.memory.used <= first.memory.total);
         let current = first

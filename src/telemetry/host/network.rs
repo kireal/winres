@@ -64,6 +64,7 @@ impl Network {
             result.interfaces.push(InterfaceSample {
                 name: wide_string(&row.Alias),
                 description: wide_string(&row.Description),
+                valid: rates.is_some(),
                 down_bps,
                 up_bps,
                 received,

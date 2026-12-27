@@ -133,10 +133,10 @@ fn record(data: &[u8]) -> Option<(Header, &[u8])> {
     (len >= size_of::<Header>() && len <= data.len()).then(|| (header, &data[..len]))
 }
 
-/// Windows 10 (1703+) and 11 on 64-bit systems place a 368-byte
-/// SYSTEM_PROCESS_INFORMATION_EXTENSION after the thread array and immediately
-/// before the UTF-16 image name. Only accept the known layout. In particular,
-/// a short or missing extension must never be mistaken for thread or name data.
+/// In the recognized 64-bit Windows layout, a 368-byte
+/// SYSTEM_PROCESS_INFORMATION_EXTENSION follows the thread array immediately
+/// before the UTF-16 image name. Detect the layout, not an OS version. A short
+/// or missing extension must never be mistaken for thread or name data.
 fn strings_and_counters(header: &Header, row: &[u8]) -> (Option<String>, Option<Extension>) {
     let Some(offset) = header
         .ImageName
@@ -250,6 +250,23 @@ impl Totals {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "requires a Windows build exposing the known 64-bit process extension"]
+    fn live_process_extension_reports_disk_and_network() {
+        let mut processes = Processes::default();
+        let mut current = || {
+            processes
+                .sample(1)
+                .0
+                .into_iter()
+                .find(|row| row.pid == std::process::id())
+                .unwrap()
+        };
+        assert!(current().disk_specific);
+        let row = current();
+        assert!(row.disk_specific && row.rates_valid && row.network_bps.is_some());
+    }
 
     #[test]
     fn process_rates_normalize_to_host_and_ignore_recycled_pids() {

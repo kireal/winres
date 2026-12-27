@@ -27,7 +27,8 @@ use windows_sys::{
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Gpu {
     pub model: String,
-    pub watts: Option<f32>,
+    // Keep the sensor's coverage attached to its value through selection.
+    pub power: Option<(f32, &'static str)>,
     pub temp_c: Option<f32>,
 }
 
@@ -279,12 +280,19 @@ fn parse(bytes: &[u8], now: u64) -> Option<Readings> {
                 }
                 "GPU Total Board Power" | "Total Board Power" => {
                     if let Some(gpu) = gpu {
-                        gpu.watts = Some(value);
+                        gpu.power = Some((value, "HWiNFO board"));
                     }
                 }
                 "GPU Power" | "GPU ASIC Power" => {
                     if let Some(gpu) = gpu {
-                        gpu.watts.get_or_insert(value);
+                        // "GPU Power" does not specify which components are
+                        // included. Neither fallback supersedes a board meter.
+                        let source = if label == "GPU ASIC Power" {
+                            "HWiNFO ASIC"
+                        } else {
+                            "HWiNFO GPU"
+                        };
+                        gpu.power.get_or_insert((value, source));
                     }
                 }
                 _ => {}

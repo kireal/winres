@@ -183,6 +183,7 @@ impl App {
                                 fmt::sized(h.network.received),
                                 fmt::sized(h.network.sent)
                             ),
+                            Instrument::Disk if h.disk.total == 0 => "Capacity unavailable".into(),
                             Instrument::Disk => format!(
                                 "{} free of {}",
                                 fmt::sized(h.disk.total.saturating_sub(h.disk.used)),
@@ -339,7 +340,7 @@ impl App {
         for (i, (key, action)) in [
             ("Space", "Pause or resume"),
             ("1–6", "Open a panel"),
-            ("F1", "Settings"),
+            ("B", "Show or hide Byte"),
             ("Ctrl F", "Find a process"),
             ("G", "Group by name"),
             ("F", "Full list"),
@@ -348,7 +349,7 @@ impl App {
             ("Enter", "Details"),
             ("P", "Always on top"),
             ("F11", "Full screen"),
-            ("Esc", "Back"),
+            ("W", "Power column"),
         ]
         .into_iter()
         .enumerate()
@@ -985,8 +986,8 @@ impl Dashboard<'_> {
                         [
                             fmt::sized(n.received),
                             fmt::sized(n.sent),
-                            rate(n.down_bps, h.network.valid),
-                            rate(n.up_bps, h.network.valid),
+                            rate(n.down_bps, n.valid),
+                            rate(n.up_bps, n.valid),
                         ],
                         [INK, INK, CYAN, PINK],
                     )
