@@ -16,6 +16,7 @@ Open the EXE directly. No installer, administrator access or account is needed. 
 
 - **Inspect a chart.** Click any panel for details, including per-core CPU use, a separate CPU temperature graph when available, GPU memory and per-drive traffic.
 - **Find a process.** Press `/`, type `cpu>2 ram>1g`, then click a heading to sort. Press `G` to group by name or `W` to compare CPU, GPU and combined power estimates.
+- **Inspect containers.** Press `C` to see running Docker containers grouped by WSL distribution or the local Windows engine. Filter, sort and inspect CPU, memory, disk rates and task counts where available. [See the container view](docs/Guide.md#containers).
 - **Ask Byte.** Press `B` and try “What happened in the last 30 minutes?”, “Who was writing to disk?” or “How hot did the GPU get?” Byte uses local rules and up to an hour of in-memory history, starting when WinRes opens. No model or network service is needed.
 - **Tune the display.** Press `F1` to set the sampling interval, adjust motion or see license notices. `Space` pauses sampling.
 

@@ -1,5 +1,6 @@
 mod byte;
 mod chart;
+mod containers;
 mod dashboard;
 mod detail;
 mod format;
@@ -68,6 +69,9 @@ pub struct App {
     selected_adapter: Option<AdapterId>,
     icons: IconCache,
     table: Table,
+    containers: containers::View,
+    container_feed: crate::containers::Monitor,
+    wsl_running: bool,
     byte: byte::Byte,
     dialog: Option<Dialog>,
     logo: TextureHandle,
@@ -106,6 +110,7 @@ impl App {
         }
         let mut table = Table::default();
         table.expanded = options.view == "processes";
+        table.containers = options.view == "containers";
         table.sort = prefs.sort;
         table.grouped = prefs.grouped;
         let dialog = match options.view.as_str() {
@@ -147,6 +152,9 @@ impl App {
             selected_adapter: None,
             icons: IconCache::new(ctx),
             table,
+            containers: containers::View::default(),
+            container_feed: crate::containers::Monitor::default(),
+            wsl_running: false,
             byte: byte::Byte::new(
                 ctx,
                 options.view == "byte" || (options.view != "dashboard" && prefs.byte),
@@ -197,9 +205,18 @@ impl App {
             self.byte.enabled = !self.byte.enabled;
         }
     }
+    fn focus_filter(&mut self) {
+        if self.table.containers {
+            self.containers.focus();
+        } else {
+            self.table.focus();
+        }
+    }
     fn keyboard(&mut self, ctx: &egui::Context) {
         if ctx.memory(|m| {
             m.has_focus(table::search_id())
+                || m.has_focus(containers::search_id())
+                || m.had_focus_last_frame(containers::search_id())
                 || m.has_focus(byte::input_id())
                 || m.had_focus_last_frame(byte::input_id())
                 || m.had_focus_last_frame(table::search_id())
@@ -223,17 +240,23 @@ impl App {
         if key(Key::B) {
             self.toggle_byte(ctx);
         }
-        if key(Key::G) {
+        if key(Key::C) {
+            self.table.containers = !self.table.containers;
+        }
+        if !self.table.containers && key(Key::G) {
             self.table.toggle_grouping();
         }
-        if key(Key::W) {
+        if !self.table.containers && key(Key::W) {
             self.table.cycle_power();
         }
-        if key(Key::S) {
-            self.table.cycle_sort(false);
-        }
-        if key(Key::R) {
-            self.table.cycle_sort(true);
+        for (k, reverse) in [(Key::S, false), (Key::R, true)] {
+            if key(k) {
+                if self.table.containers {
+                    self.containers.cycle_sort(reverse);
+                } else {
+                    self.table.cycle_sort(reverse);
+                }
+            }
         }
         if key(Key::P) {
             self.pin(ctx);
@@ -247,25 +270,36 @@ impl App {
         }
         if key(Key::Slash) || ctx.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::F)) {
             ctx.input_mut(|i| i.events.retain(|e| !matches!(e,Event::Text(t) if t=="/")));
-            self.table.focus();
+            self.focus_filter();
         }
-        if focus_free && key(Key::ArrowUp) {
-            self.table.navigate(-1);
+        for (k, step) in [(Key::ArrowUp, -1), (Key::ArrowDown, 1)] {
+            if focus_free && key(k) {
+                if self.table.containers {
+                    self.containers.navigate(step);
+                } else {
+                    self.table.navigate(step);
+                }
+            }
         }
-        if focus_free && key(Key::ArrowDown) {
-            self.table.navigate(1);
-        }
-        if focus_free
-            && key(Key::Enter)
-            && let Some(id) = self.table.selected()
-        {
-            self.dialog = Some(Dialog::Process(id));
+        if focus_free && key(Key::Enter) {
+            if self.table.containers {
+                self.containers.toggle_details();
+            } else if let Some(id) = self.table.selected() {
+                self.dialog = Some(Dialog::Process(id));
+            }
         }
         if key(Key::Escape) {
-            if !self.table.filter.is_empty() {
+            if self.table.containers
+                && (self.containers.dismiss_details() || self.containers.clear_filter())
+            {
+                return;
+            }
+            if !self.table.containers && !self.table.filter.is_empty() {
                 self.table.search(String::new());
             } else if self.table.expanded {
                 self.table.expanded = false;
+            } else if self.table.containers {
+                self.table.containers = false;
             } else if ctx.input(|i| i.viewport().fullscreen.unwrap_or(false)) {
                 ctx.send_viewport_cmd(ViewportCommand::Fullscreen(false));
             }
@@ -570,7 +604,7 @@ impl App {
                 if click(ui, rect(x, y - 13.0, end - x, 26.0), ("shortcut", key)).clicked() {
                     match key {
                         "Space" => self.toggle_pause(),
-                        "/" => self.table.focus(),
+                        "/" => self.focus_filter(),
                         _ => self.table.expanded = !self.table.expanded,
                     }
                 }
@@ -682,6 +716,17 @@ impl eframe::App for App {
             ctx.send_viewport_cmd(ViewportCommand::RequestPaintWhileHidden);
         }
         let inbox = self.monitor.take();
+        let active = self.table.containers
+            && !self.schedule.paused
+            && (self.capture.is_some() || ctx.input(|i| i.viewport().visible() != Some(false)));
+        if let Some(engines) = self.container_feed.poll(
+            ctx,
+            active && self.last_read.is_some(),
+            self.wsl_running,
+            self.private,
+        ) {
+            self.containers.set(engines);
+        }
         if self.schedule.paused {
             return;
         }
@@ -690,6 +735,15 @@ impl eframe::App for App {
         if let Some(mut update) = inbox.latest
             && (update.ready || self.last_read.is_none())
         {
+            // Reuse the normal process snapshot. Even wsl.exe --list is
+            // unnecessary on a PC without an active WSL environment.
+            if update.data.host.processes_valid {
+                self.wsl_running = update.data.host.processes.iter().any(|p| {
+                    ["vmmemwsl", "vmmemwsl.exe", "wslhost.exe", "wslhost"]
+                        .iter()
+                        .any(|name| p.name.eq_ignore_ascii_case(name))
+                });
+            }
             if self.private {
                 anonymize(&mut update.data);
             }
@@ -753,7 +807,17 @@ impl eframe::App for App {
             }
             body.set_top(panels.bottom() + gap);
         }
-        if let Some(row) = self.table.show(ui, body, &mut self.icons) {
+        if self.table.containers {
+            if self.containers.show(
+                ui,
+                body,
+                &mut self.table.expanded,
+                self.schedule.paused,
+                self.container_feed.loading(),
+            ) {
+                self.table.containers = false;
+            }
+        } else if let Some(row) = self.table.show(ui, body, &mut self.icons) {
             self.dialog = Some(Dialog::Process(row));
         }
         self.footer(

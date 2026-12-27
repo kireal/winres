@@ -199,6 +199,47 @@ fn guide_docks_or_overlays_and_does_not_capture_search_shortcuts() {
 }
 
 #[test]
+fn container_shortcuts_are_scoped_and_leave_process_state_intact() {
+    let (ctx, mut app) = fixture();
+    let size = vec2(1390., 800.);
+    app.table.search("Worker".into());
+    let sort = app.table.sort;
+    let grouped = app.table.grouped;
+    let _ = render(&ctx, &mut app, size, vec![]);
+    let _ = render(&ctx, &mut app, size, vec![key(Key::C)]);
+    assert!(app.table.containers);
+    for k in [Key::S, Key::R, Key::G, Key::W, Key::ArrowDown, Key::Enter] {
+        let _ = render(&ctx, &mut app, size, vec![key(k)]);
+    }
+    assert_eq!(app.dialog, None);
+    assert_eq!(app.table.sort, sort);
+    assert_eq!(app.table.grouped, grouped);
+    let _ = render(
+        &ctx,
+        &mut app,
+        size,
+        vec![key(Key::Slash), Event::Text("/".into())],
+    );
+    assert!(ctx.memory(|m| m.has_focus(containers::search_id())));
+    let _ = render(
+        &ctx,
+        &mut app,
+        size,
+        vec![key(Key::C), Event::Text("cache".into())],
+    );
+    assert!(app.table.containers && app.containers.clear_filter());
+    let _ = render(&ctx, &mut app, size, vec![key(Key::Escape)]);
+    let _ = render(&ctx, &mut app, size, vec![]);
+    let _ = render(&ctx, &mut app, size, vec![key(Key::F)]);
+    assert!(app.table.expanded);
+    let _ = render(&ctx, &mut app, size, vec![key(Key::Escape)]);
+    assert!(!app.table.expanded && app.table.containers);
+    let _ = render(&ctx, &mut app, size, vec![key(Key::Escape)]);
+    assert!(!app.table.containers);
+    assert_eq!(app.table.filter, "Worker");
+}
+
+#[test]
 fn all_dialogs_and_empty_frames_generate_finite_geometry() {
     let (ctx, mut app) = fixture();
     for size in [vec2(960., 630.), vec2(1350., 790.), vec2(1760., 930.)] {
@@ -388,4 +429,58 @@ fn measure_live_monitor() {
             "live motion={motion} {elapsed:.2}s · {ticks} ticks · {frames} frames · {rows} processes · {sensors:.2} ms collection elapsed · {used:.4} CPU seconds · {machine:.3}% of {threads} logical CPUs"
         );
     }
+}
+
+#[test]
+#[ignore = "Opt in to live read-only container and hardware sampling without a desktop window"]
+fn live_container_view() {
+    let ctx = egui::Context::default();
+    let mut app = App::new(
+        &ctx,
+        Launch {
+            size: [1760., 930.],
+            view: "containers".into(),
+            snapshot: Some("unused".into()),
+            after: Duration::from_secs(100),
+            still: true,
+            counters_only: false,
+            private: true,
+        },
+    )
+    .unwrap();
+    app.capture = None;
+    let mut frame = eframe::Frame::_new_kittest();
+    let start = Instant::now();
+    let mut last = None;
+    let mut observed = false;
+    while start.elapsed() < Duration::from_secs(12) {
+        app.logic(&ctx, &mut frame);
+        if last != app.last_read {
+            last = app.last_read;
+            let size = vec2(1760., 930.);
+            let out = render(&ctx, &mut app, size, vec![]);
+            assert!(!ctx.tessellate(out.shapes, out.pixels_per_point).is_empty());
+            let (rows, rates) = app.containers.snapshot_counts();
+            let p = &app.sample.power;
+            eprintln!(
+                "WSL active={} · rows={rows} · CPU+IO rates={rates} · HWiNFO={} · CPU °C={:?} · system W={:?} · source={:?}",
+                app.wsl_running,
+                p.sharing.label(),
+                p.cpu_temp_c,
+                p.total_watts,
+                p.total_source
+            );
+            if !app.container_feed.loading() {
+                observed = true;
+            }
+            if observed && (rows == 0 || rates > 0) {
+                break;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(40));
+    }
+    assert!(app.table.containers && observed);
+    app.schedule.paused = true;
+    app.logic(&ctx, &mut frame);
+    assert!(app.container_feed.loading());
 }

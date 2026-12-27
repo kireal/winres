@@ -115,7 +115,7 @@ try {
     foreach ($file in @('README.md', 'CONTRIBUTING.md', 'LICENSE')) {
         Copy-Item -LiteralPath (Join-Path $root $file) -Destination $dist -Force
     }
-    foreach ($asset in @('WinRes.png','CPU.png','Sources.md','Guide.md')) {
+    foreach ($asset in @('WinRes.png','CPU.png','Containers.png','Sources.md','Guide.md')) {
         Copy-Item -LiteralPath (Join-Path $root "docs\$asset") -Destination (Join-Path $dist 'docs') -Force
     }
     & (Join-Path $root 'scripts\Notices.ps1') -Path (Join-Path $dist 'THIRD-PARTY.txt')
@@ -131,7 +131,7 @@ try {
     Add-Type -AssemblyName System.IO.Compression
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $portableFiles = @(
-        'WinRes.exe', 'WinRes.ico', 'README.md', 'CONTRIBUTING.md', 'LICENSE', 'docs/WinRes.png', 'docs/CPU.png', 'docs/Sources.md', 'docs/Guide.md', 'THIRD-PARTY.txt'
+        'WinRes.exe', 'WinRes.ico', 'README.md', 'CONTRIBUTING.md', 'LICENSE', 'docs/WinRes.png', 'docs/CPU.png', 'docs/Containers.png', 'docs/Sources.md', 'docs/Guide.md', 'THIRD-PARTY.txt'
     )
     $sysroot = (& rustc.exe --print sysroot)
     if ($LASTEXITCODE -ne 0) { throw 'Unable to locate the Rust toolchain' }
@@ -144,7 +144,7 @@ try {
     $sourceFiles = @(
         '.gitattributes', '.github/workflows/windows.yml', 'CONTRIBUTING.md', 'LICENSE', 'THIRD-PARTY.txt',
         '.gitignore', 'Cargo.toml', 'Cargo.lock', 'build.rs', 'build.ps1', 'scripts/Notices.ps1',
-        'README.md', 'docs/WinRes.png', 'docs/CPU.png', 'docs/Sources.md', 'docs/Guide.md',
+        'README.md', 'docs/WinRes.png', 'docs/CPU.png', 'docs/Containers.png', 'docs/Sources.md', 'docs/Guide.md',
         'assets/lookout.rs', 'assets/mascot.rs', 'assets/skyline.rs',
         'assets/fonts/Geist-Medium.ttf', 'assets/fonts/geist-OFL.txt',
         'assets/fonts/Jersey10-Regular.ttf', 'assets/fonts/jersey10-OFL.txt',

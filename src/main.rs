@@ -3,6 +3,7 @@
 #[cfg(not(target_os = "windows"))]
 compile_error!("WinRes uses Windows performance counters and DXGI. Build on Windows.");
 
+mod containers;
 mod history;
 mod icons;
 mod insights;

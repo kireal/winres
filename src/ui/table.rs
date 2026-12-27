@@ -16,6 +16,7 @@ pub struct Table {
     power_view: Option<Column>,
     pub grouped: bool,
     pub expanded: bool,
+    pub containers: bool,
     pub filter: String,
     pub rows: Vec<Row>,
     groups: Vec<Row>,
@@ -188,10 +189,34 @@ impl Table {
         let badge = rect(t.right() + 10.0, y - 11.0, width, 22.0);
         field(&p, badge, EDGE, RAISED);
         center(&p, badge.center().x, y, count, mono(12.5), INK);
-        if self.stale && !self.rows.is_empty() {
+        let containers = rect(badge.right() + 12.0, y - 15., 118., 30.);
+        let switch = click(ui, containers, "show-containers");
+        let hot = switch.hovered() || switch.has_focus();
+        field(
+            &p,
+            containers,
+            if hot { CYAN } else { EDGE },
+            if hot { rgb(0x173349) } else { RAISED },
+        );
+        Glyph::Container.paint(&p, pos2(containers.left() + 18., y), 17., CYAN);
+        left(
+            &p,
+            containers.left() + 34.,
+            y,
+            "Containers",
+            sans(13.),
+            if hot { BRIGHT } else { INK },
+        );
+        if switch
+            .on_hover_text("Show running Docker containers in WSL and Windows  [C]")
+            .clicked()
+        {
+            self.containers = true;
+        }
+        if self.stale && !self.rows.is_empty() && r.width() > 970. {
             left(
                 &p,
-                badge.right() + 12.0,
+                containers.right() + 10.0,
                 y,
                 "Last reading",
                 sans(12.5),

@@ -93,7 +93,9 @@ jobs:
           cat > notes.md <<'NOTES'
           **Windows x64** · Download **WinRes.exe** below and open it. No installer or administrator access is required. This build is unsigned. Tested on Windows 11 x64 with OpenGL graphics.
 
-          Press **B** to ask Byte about recent activity or **F1** for settings and shortcuts. History stays in memory and starts when you open WinRes. Power readings depend on available sensors.
+          - Press **C** to switch between processes and [local Docker containers](https://github.com/kireal/winres/blob/main/docs/Guide.md#containers) in Windows and running WSL distributions.
+          - Press **1** for CPU temperature, **4** for power sources or **F1** for sensor status. [Sensor setup](https://github.com/kireal/winres/blob/main/docs/Guide.md#cpu-temperature-and-system-power). System watts require a supported meter.
+          - Press **B** to ask Byte about recent activity, temperature or energy use. History stays in memory and starts when you open WinRes.
 
           The portable ZIP includes the EXE, icon, guide and license notices. SHA256SUMS.txt covers the standalone EXE and both WinRes ZIPs. [Check your download](https://github.com/kireal/winres/blob/main/docs/Guide.md#check-your-download).
           NOTES

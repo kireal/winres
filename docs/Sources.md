@@ -25,6 +25,18 @@ WinRes also checks for existing [LibreHardwareMonitor-compatible](https://github
 
 A dedicated worker queries local WMI at two-second intervals with a 30-second discovery interval for inactive publishers. Failed refreshes clear the previous reading. The WMI schema does not timestamp readings, so a publisher that continues serving frozen values is indistinguishable from a constant reading. Use `cargo test --locked local_wmi_smoke -- --ignored --nocapture` to check discovery.
 
+The [main HWiNFO settings](https://www.hwinfo.com/forum/threads/settings-tab-not-opening.11030/) are available from its notification area icon. The maintainer describes [time and access limits](https://www.hwinfo.com/forum/threads/cpu-package-temperature-monitoring-through-shared-memory.11452/). The status in WinRes distinguishes a missing mapping from a Windows access error. WinRes does not elevate itself.
+
+## Container data
+
+WinRes reuses the Windows process sample to detect WSL. While the container list is active, one worker checks [running WSL distributions](https://learn.microsoft.com/en-us/windows/wsl/basic-commands) and the local Docker named pipe. No worker is scheduled for this view on a normal dashboard launch. The interval is independent of the dashboard refresh setting. Queries run with bounded output and time limits. Results are deduplicated by full ID. The first follow-up is scheduled after one second when there are cumulative counters, then after five seconds per refresh.
+
+**WSL.** WinRes asks WSL for the running list before dispatch. A fixed shell command checks the local socket and live daemon PID, then uses [Docker’s container list](https://docs.docker.com/reference/cli/docker/container/ls/) with an explicit Unix socket. It reads [cgroup v2](https://docs.kernel.org/admin-guide/cgroup-v2.html) files in the default systemd and cgroupfs layouts. CPU and disk rates use elapsed time for that engine and that container’s full ID. First samples, counter resets and long gaps leave the corresponding rates blank. A configured memory ceiling is shown in details. The list and execution commands are separate, so a distro that stops between the two commands could restart. Internal Docker Desktop distributions are skipped.
+
+**Windows.** WinRes checks for the local Docker pipe before looking for the machine-wide CLI in Program Files. It uses a [local daemon address](https://docs.docker.com/reference/cli/docker/#specify-daemon-host--h---host) and calls [Docker stats](https://docs.docker.com/reference/cli/docker/container/stats/) only after a successful nonempty listing. A failed stats call still permits a list of names and images. Docker Desktop controls its own [Resource Saver](https://docs.docker.com/desktop/use-desktop/resource-saver/) behavior.
+
+Run `cargo test --locked live_container -- --ignored --nocapture --test-threads=1` to test the worker and UI against local engines. This prints counts and sensor availability without container or image names.
+
 ## How Byte decides what to say
 
 The journal is bounded by time and count. It stores compact readings and the leading process names for selected counters. Its maximum size is 7,204 entries, including boundary samples. It does not collect process command lines, document names or network destinations.

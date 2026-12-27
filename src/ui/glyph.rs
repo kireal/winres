@@ -12,6 +12,7 @@ pub enum Glyph {
     Network,
     Drive,
     Task,
+    Container,
     Talk,
     Send,
     App,
@@ -39,6 +40,20 @@ pub enum Glyph {
 impl Glyph {
     fn art(self) -> &'static [&'static str] {
         match self {
+            Self::Container => &[
+                ".....WW.....",
+                "...WW++WW...",
+                ".WW++##++WW.",
+                "W++##++##++#",
+                "#WW++++++##s",
+                "#++WW++##sss",
+                "#+##+##ss##s",
+                "#+##+#ss###s",
+                "s#+#s#s###ss",
+                ".s##+#s##ss.",
+                "...s##sss...",
+                ".....ss.....",
+            ],
             Self::Cpu => &[
                 "...+.+.+.+..",
                 "..W#######s.",
