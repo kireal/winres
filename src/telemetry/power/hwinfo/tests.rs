@@ -241,7 +241,7 @@ fn gpu_scope_survives_merge_without_changing_native_or_system_readings() {
         ],
     );
     let mut sample = Sample::default();
-    sample.power.hwinfo_connected = true;
+    sample.power.sharing = Sharing::Connected;
     sample.power.cpu_watts = Some(30.0);
     sample.power.hwinfo_gpus = parse(&data, NOW).unwrap().gpus;
     assert_eq!(
@@ -366,7 +366,7 @@ fn windows_mapping_is_reopened_after_a_producer_restart() {
         assert_ne!(GetLastError(), ERROR_ALREADY_EXISTS);
         let read = || snapshot(mutex.as_ptr(), mapping.as_ptr(), NOW);
         for watts in [42.0, 63.0] {
-            assert!(read().is_none());
+            assert_eq!(read().unwrap_err(), Sharing::Missing);
             let data = fixture(2, &["System"], &[(0, "Total System Power", "W", watts)]);
             let h = CreateFileMappingW(
                 INVALID_HANDLE_VALUE,
@@ -387,4 +387,12 @@ fn windows_mapping_is_reopened_after_a_producer_restart() {
             assert_eq!(output.total, Some((watts as f32, "HWiNFO system")));
         }
     }
+}
+
+#[test]
+fn shared_memory_status_distinguishes_open_errors() {
+    assert_eq!(open_error(ERROR_ACCESS_DENIED), Sharing::Denied);
+    assert_eq!(open_error(ERROR_FILE_NOT_FOUND), Sharing::Missing);
+    assert_eq!(open_error(1234), Sharing::Waiting);
+    assert_ne!(Sharing::Waiting.label(), Sharing::Connected.label());
 }

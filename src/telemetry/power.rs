@@ -12,6 +12,47 @@ use windows_sys::Win32::System::Power::{
 mod hwinfo;
 pub(super) mod wmi;
 
+/// Shared memory is optional. A running Sensors window alone does not
+/// guarantee that a reader can open the mapping or that it is current.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum Sharing {
+    #[default]
+    Missing,
+    Running,
+    Denied,
+    Waiting,
+    Connected,
+}
+
+impl Sharing {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Missing => "No shared data",
+            Self::Running => "Running · no feed",
+            Self::Denied => "Access denied",
+            Self::Waiting => "Waiting for data",
+            Self::Connected => "Connected",
+        }
+    }
+
+    pub fn hint(self) -> &'static str {
+        match self {
+            Self::Missing | Self::Running => {
+                "Right-click the HWiNFO tray icon → Settings → Shared Memory Support."
+            }
+            Self::Denied => {
+                "Windows blocked the sensor feed. Check that both apps use the same permissions."
+            }
+            Self::Waiting => {
+                "Waiting for fresh readings. Check that HWiNFO Sensors is open and updating."
+            }
+            Self::Connected => {
+                "Reading live sensors. Press 1 for CPU temperature or 4 for power sources."
+            }
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct PowerSample {
     pub cpu_watts: Option<f32>,
@@ -23,7 +64,7 @@ pub struct PowerSample {
     pub temp_source: Option<&'static str>,
     /// Physical core names from the meter, independent of logical CPU numbers.
     pub core_watts: Vec<(String, f32)>,
-    pub hwinfo_connected: bool,
+    pub sharing: Sharing,
     pub(crate) hwinfo_gpus: Vec<hwinfo::Gpu>,
 }
 
@@ -52,7 +93,7 @@ impl PowerSample {
     }
 
     fn merge_hwinfo(&mut self, extra: hwinfo::Readings) {
-        self.hwinfo_connected = true;
+        self.sharing = Sharing::Connected;
         self.hwinfo_gpus = extra.gpus;
         if self.cpu_watts.is_none()
             && let Some(watts) = extra.cpu_watts
@@ -102,8 +143,9 @@ impl PowerSampler {
         if let Some(meters) = self.meters.as_mut() {
             meters.read(&mut sample);
         }
-        if let Some(extra) = hwinfo::read() {
-            sample.merge_hwinfo(extra);
+        match hwinfo::read() {
+            Ok(extra) => sample.merge_hwinfo(extra),
+            Err(state) => sample.sharing = state,
         }
         if sample.total_watts.is_none()
             && let Some(watts) = battery_watts()

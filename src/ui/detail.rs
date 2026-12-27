@@ -6,7 +6,7 @@ use super::*;
 use crate::{
     history::{Metric, percent},
     process::Column,
-    telemetry::Rail,
+    telemetry::{Rail, power::Sharing},
 };
 
 const NOTICES: &str = concat!(
@@ -312,12 +312,8 @@ impl App {
         }
         let y = y + 54.0;
         hline(p, x, y + 193.0, r.width(), LINE);
-        let connected = self.sample.power.hwinfo_connected;
-        let status = if connected {
-            "Connected"
-        } else {
-            "No shared data"
-        };
+        let sharing = self.sample.power.sharing;
+        let status = sharing.label();
         left(p, x, y + 218.0, "HWiNFO", sans(15.0), BRIGHT);
         right(
             p,
@@ -325,27 +321,24 @@ impl App {
             y + 218.0,
             status,
             mono(13.0),
-            if connected { MINT } else { MUTED },
+            match sharing {
+                Sharing::Connected => MINT,
+                Sharing::Denied | Sharing::Running => GOLD,
+                _ => MUTED,
+            },
         );
-        left(
-            p,
-            x,
-            y + 242.0,
-            "For additional sensors, open HWiNFO Sensors and enable Shared Memory Support.",
-            sans(13.0),
-            MUTED,
-        );
+        left(p, x, y + 242.0, sharing.hint(), sans(13.0), MUTED);
         hline(p, x, y + 266.0, r.width(), LINE);
         left(p, x, y + 293.0, "SHORTCUTS", pixel(21.0), BRIGHT);
         for (i, (key, action)) in [
             ("Space", "Pause or resume"),
             ("1–6", "Open a panel"),
             ("B", "Show or hide Byte"),
-            ("Ctrl F", "Find a process"),
+            ("Ctrl F", "Filter list"),
             ("G", "Group by name"),
             ("F", "Full list"),
             ("S / R", "Sort / reverse"),
-            ("↑ ↓", "Select a row"),
+            ("C", "Containers"),
             ("Enter", "Details"),
             ("P", "Always on top"),
             ("F11", "Full screen"),
@@ -724,9 +717,10 @@ impl Dashboard<'_> {
         let (message, color) = match (power.cpu_temp_c, power.temp_source) {
             (Some(_), Some(source)) => (format!("Temperature sensor   ·   {source}"), GOLD),
             (Some(_), None) => ("CPU temperature   ·   Sensor active".into(), GOLD),
-            (None, _) if power.hwinfo_connected => (
+            (None, _) if matches!(power.sharing, Sharing::Denied | Sharing::Waiting) => (power.sharing.hint().into(), GOLD),
+            (None, _) if power.sharing == Sharing::Connected => (
                 "HWiNFO is connected. No CPU package or die temperature is being shared.".into(), MUTED),
-            _ => ("No CPU temperature. Open HWiNFO Sensors and enable Shared Memory Support in Settings.".into(), MUTED),
+            _ => ("No CPU temperature. In HWiNFO, right-click the tray icon → Settings → Shared Memory Support.".into(), MUTED),
         };
         fit(
             p,
@@ -775,11 +769,7 @@ impl Dashboard<'_> {
             .join(", ");
         let system = power.total_source.unwrap_or("Unavailable");
         let cpu = power.cpu_source.unwrap_or("Unavailable");
-        let hwinfo = if power.hwinfo_connected {
-            "Connected"
-        } else {
-            "No shared data"
-        };
+        let hwinfo = power.sharing.label();
         let names = [
             ("System", system),
             ("CPU", cpu),

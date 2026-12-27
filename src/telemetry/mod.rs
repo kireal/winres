@@ -87,7 +87,15 @@ impl Sample {
     }
 
     fn merge_sensors(&mut self) {
-        if !self.power.hwinfo_connected {
+        if self.power.sharing == power::Sharing::Missing
+            && self.host.processes.iter().any(|p| {
+                p.name.eq_ignore_ascii_case("HWiNFO64.exe")
+                    || p.name.eq_ignore_ascii_case("HWiNFO32.exe")
+            })
+        {
+            self.power.sharing = power::Sharing::Running;
+        }
+        if self.power.sharing != power::Sharing::Connected {
             return;
         }
         let gpus = &mut self.gpu.adapters;

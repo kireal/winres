@@ -3,7 +3,7 @@
 //! mapping so the producer can stop, restart or resize between samples.
 //! https://www.hwinfo.com/forum/threads/shared-memory-interface-v2.1032/
 
-use super::plausible_temp;
+use super::{Sharing, plausible_temp};
 use std::{
     borrow::Cow,
     collections::BTreeMap,
@@ -12,7 +12,9 @@ use std::{
 };
 use windows_sys::{
     Win32::{
-        Foundation::{WAIT_ABANDONED, WAIT_OBJECT_0},
+        Foundation::{
+            ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, GetLastError, WAIT_ABANDONED, WAIT_OBJECT_0,
+        },
         System::{
             Memory::{FILE_MAP_READ, MapViewOfFile, OpenFileMappingW, UnmapViewOfFile},
             Threading::{
@@ -42,8 +44,19 @@ pub(super) struct Readings {
     pub gpus: Vec<Gpu>,
 }
 
-pub(super) fn read() -> Option<Readings> {
-    let now = SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_secs();
+fn open_error(code: u32) -> Sharing {
+    match code {
+        ERROR_FILE_NOT_FOUND => Sharing::Missing,
+        ERROR_ACCESS_DENIED => Sharing::Denied,
+        _ => Sharing::Waiting,
+    }
+}
+
+pub(super) fn read() -> Result<Readings, Sharing> {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|_| Sharing::Waiting)?
+        .as_secs();
     // SAFETY: w! emits static, nul-terminated UTF-16 strings.
     let bytes = unsafe {
         snapshot(
@@ -52,12 +65,16 @@ pub(super) fn read() -> Option<Readings> {
             now,
         )
     }?;
-    parse(&bytes, now)
+    parse(&bytes, now).ok_or(Sharing::Waiting)
 }
 
 /// # Safety
 /// The two names must be valid nul-terminated UTF-16 strings for this call.
-unsafe fn snapshot(mutex_name: *const u16, mapping_name: *const u16, now: u64) -> Option<Vec<u8>> {
+unsafe fn snapshot(
+    mutex_name: *const u16,
+    mapping_name: *const u16,
+    now: u64,
+) -> Result<Vec<u8>, Sharing> {
     // SAFETY: Names are valid nul-terminated strings. Only valid handles
     // become OwnedHandles. No handles or mutex are retained after this call.
     let mutex = unsafe {
@@ -67,7 +84,7 @@ unsafe fn snapshot(mutex_name: *const u16, mapping_name: *const u16, now: u64) -
             mutex_name,
         );
         if raw.is_null() {
-            return None;
+            return Err(open_error(GetLastError()));
         }
         OwnedHandle::from_raw_handle(raw)
     };
@@ -78,9 +95,9 @@ unsafe fn snapshot(mutex_name: *const u16, mapping_name: *const u16, now: u64) -
             WAIT_OBJECT_0 => {}
             WAIT_ABANDONED => {
                 ReleaseMutex(mutex.as_raw_handle());
-                return None;
+                return Err(Sharing::Waiting);
             }
-            _ => return None,
+            _ => return Err(Sharing::Waiting),
         }
     }
     let copied = (|| {
@@ -88,16 +105,18 @@ unsafe fn snapshot(mutex_name: *const u16, mapping_name: *const u16, now: u64) -
         let file = unsafe {
             let raw = OpenFileMappingW(FILE_MAP_READ, 0, mapping_name);
             if raw.is_null() {
-                return None;
+                return Err(open_error(GetLastError()));
             }
             OwnedHandle::from_raw_handle(raw)
         };
         let mut header = [0; 48];
-        copy_mapping(&file, &mut header)?;
-        let layout = Layout::new(&header, now)?;
+        copy_mapping(&file, &mut header).ok_or(Sharing::Waiting)?;
+        let layout = Layout::new(&header, now).ok_or(Sharing::Waiting)?;
         let mut bytes = vec![0; layout.end()];
-        copy_mapping(&file, &mut bytes)?;
-        (bytes.get(..48)? == header).then_some(bytes)
+        copy_mapping(&file, &mut bytes).ok_or(Sharing::Waiting)?;
+        (bytes.get(..48) == Some(&header[..]))
+            .then_some(bytes)
+            .ok_or(Sharing::Waiting)
     })();
     // SAFETY: Ownership was acquired above, including on every early return
     // from the closure. Parsing and string processing happen after unlocking.
