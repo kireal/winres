@@ -54,29 +54,74 @@ pub struct ProcessGpu {
     pub shared_used: Option<u64>,
 }
 
-pub struct GpuSampler {
+/// Only pass the two WDDM values that suppress unnecessary NVML queries.
+/// Per-process maps and engine samples always stay in the counter snapshot.
+pub(super) struct Coverage {
+    luid: u64,
+    physical: u32,
+    usage: Option<f32>,
+    vram: Option<u64>,
+}
+
+impl GpuSample {
+    pub(super) fn coverage(&self) -> Vec<Coverage> {
+        self.adapters
+            .iter()
+            .map(|a| Coverage {
+                luid: a.luid,
+                physical: a.physical_index,
+                usage: a.usage_pct,
+                vram: a.vram_used,
+            })
+            .collect()
+    }
+
+    pub(super) fn merge_drivers(&mut self, readings: Vec<GpuAdapter>) {
+        for sensor in readings {
+            let Some(gpu) = self.adapters.iter_mut().find(|a| {
+                a.luid == sensor.luid
+                    && a.physical_index == sensor.physical_index
+                    && a.vendor_id == sensor.vendor_id
+                    && a.name == sensor.name
+            }) else {
+                continue;
+            };
+            gpu.power_w = sensor.power_w;
+            gpu.power_source = sensor.power_source;
+            gpu.temp_c = sensor.temp_c;
+            gpu.fan_pct = sensor.fan_pct;
+            gpu.clock_mhz = sensor.clock_mhz;
+            gpu.usage_pct = gpu.usage_pct.or(sensor.usage_pct);
+            if gpu.vram_total == 0 || (gpu.vram_used.is_none() && sensor.vram_used.is_some()) {
+                gpu.vram_total = sensor.vram_total;
+            }
+            gpu.vram_used = gpu.vram_used.or(sensor.vram_used);
+            // NVML can identify otherwise unclassified discrete hardware.
+            gpu.dedicated |= sensor.dedicated;
+        }
+        self.adapters
+            .sort_by_key(|g| std::cmp::Reverse((g.dedicated, g.vram_total)));
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Source {
+    Counters,
+    Drivers,
+}
+
+pub(super) struct GpuSampler {
     factory: Option<IDXGIFactory1>,
     devices: Vec<devices::Device>,
     sensors: vendor::Sensors,
     counters: Option<counters::Counters>,
     dxgi_retry: Backoff,
     pdh_retry: Backoff,
-    sensors_enabled: bool,
-}
-
-impl Default for GpuSampler {
-    fn default() -> Self {
-        Self::new()
-    }
+    source: Source,
 }
 
 impl GpuSampler {
-    /// Construct on the sampling thread. All native handles stay there.
-    pub fn new() -> Self {
-        Self::with_sensors(true)
-    }
-
-    pub fn with_sensors(enabled: bool) -> Self {
+    pub(super) fn new(source: Source) -> Self {
         let mut sampler = Self {
             factory: None,
             devices: Vec::new(),
@@ -84,27 +129,10 @@ impl GpuSampler {
             counters: None,
             dxgi_retry: Backoff::default(),
             pdh_retry: Backoff::default(),
-            sensors_enabled: enabled,
+            source,
         };
         sampler.connect(Instant::now());
         sampler
-    }
-
-    pub fn set_sensors_enabled(&mut self, enabled: bool) {
-        if self.sensors_enabled != enabled {
-            self.sensors_enabled = enabled;
-            self.configure_sensors();
-        }
-    }
-
-    fn configure_sensors(&mut self) {
-        self.sensors = if self.sensors_enabled {
-            vendor::Sensors::new(&mut self.devices)
-        } else {
-            vendor::Sensors::default()
-        };
-        self.devices
-            .sort_by_key(|d| std::cmp::Reverse((d.info.dedicated, d.info.vram_total)));
     }
 
     fn connect(&mut self, now: Instant) {
@@ -122,9 +150,14 @@ impl GpuSampler {
             return;
         }
         self.dxgi_retry = Backoff::default();
-        self.configure_sensors();
-        self.pdh_retry = Backoff::default();
-        self.connect_counters(now);
+        if self.source == Source::Drivers {
+            self.sensors = vendor::Sensors::new(&mut self.devices);
+        } else {
+            self.devices
+                .sort_by_key(|d| std::cmp::Reverse((d.info.dedicated, d.info.vram_total)));
+            self.pdh_retry = Backoff::default();
+            self.connect_counters(now);
+        }
     }
 
     fn connect_counters(&mut self, now: Instant) {
@@ -143,7 +176,7 @@ impl GpuSampler {
         }
     }
 
-    pub fn sample(&mut self) -> GpuSample {
+    pub(super) fn sample(&mut self, coverage: &[Coverage]) -> GpuSample {
         let now = Instant::now();
         // SAFETY: The factory is retained on the same thread. A display change
         // can invalidate device handles and change the LUIDs behind counters.
@@ -158,7 +191,10 @@ impl GpuSampler {
         if self.devices.is_empty() {
             return GpuSample::default();
         }
-        if self.pdh_retry.due(now) && self.counters.as_ref().is_none_or(|query| !query.complete()) {
+        if self.source == Source::Counters
+            && self.pdh_retry.due(now)
+            && self.counters.as_ref().is_none_or(|query| !query.complete())
+        {
             self.connect_counters(now);
         }
         let mut sample = GpuSample {
@@ -174,7 +210,15 @@ impl GpuSampler {
             }
         }
         for (device, gpu) in self.devices.iter().zip(&mut sample.adapters) {
-            if self.sensors_enabled {
+            if self.source == Source::Drivers {
+                let Some(base) = coverage
+                    .iter()
+                    .find(|r| r.luid == gpu.luid && r.physical == gpu.physical_index)
+                else {
+                    continue;
+                };
+                gpu.usage_pct = base.usage;
+                gpu.vram_used = base.vram;
                 self.sensors.sample(device, gpu);
                 device.read_sensors(gpu);
             }
@@ -220,6 +264,62 @@ impl ProcessGpu {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn driver_merge_uses_exact_identity_and_preserves_wddm_readings() {
+        let sensor = GpuAdapter {
+            name: "Test GPU".into(),
+            vendor_id: 0x10de,
+            luid: 7,
+            physical_index: 1,
+            dedicated: true,
+            vram_total: 4096,
+            usage_pct: Some(50.0),
+            vram_used: Some(1000),
+            power_w: Some(70.0),
+            power_source: Some("NVIDIA NVML"),
+            ..Default::default()
+        };
+        let mut gpu = GpuSample {
+            adapters: vec![GpuAdapter {
+                name: sensor.name.clone(),
+                vendor_id: sensor.vendor_id,
+                luid: sensor.luid,
+                physical_index: sensor.physical_index,
+                usage_pct: Some(0.0),
+                vram_used: Some(500),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        gpu.merge_drivers(vec![
+            GpuAdapter {
+                name: "Other".into(),
+                ..sensor.clone()
+            },
+            GpuAdapter {
+                vendor_id: 1,
+                ..sensor.clone()
+            },
+            GpuAdapter {
+                luid: 8,
+                ..sensor.clone()
+            },
+            GpuAdapter {
+                physical_index: 0,
+                ..sensor.clone()
+            },
+        ]);
+        assert_eq!(gpu.adapters[0].power_w, None);
+        gpu.merge_drivers(vec![sensor]);
+        let card = &gpu.adapters[0];
+        assert_eq!(card.usage_pct, Some(0.0));
+        assert_eq!(card.vram_used, Some(500));
+        assert_eq!(card.vram_total, 4096);
+        assert!(card.dedicated);
+        assert_eq!(card.power_w, Some(70.0));
+        assert_eq!(card.power_source, Some("NVIDIA NVML"));
+    }
 
     #[test]
     fn device_retries_back_off_and_remain_bounded() {

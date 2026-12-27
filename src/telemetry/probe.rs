@@ -1,9 +1,9 @@
 //! Optional drivers can stall during discovery, sampling or teardown. The
-//! monitor thread always samples the host and gives both drivers one deadline.
+//! monitor thread always samples the host and gives all drivers one deadline.
 
 use super::{
     Sample,
-    gpu::{GpuSample, GpuSampler},
+    gpu::{Coverage, GpuAdapter, GpuSample, GpuSampler, Source},
     host::HostSampler,
     power::{PowerSample, PowerSampler},
 };
@@ -15,7 +15,8 @@ use std::{
 
 pub(super) struct Sampler {
     host: HostSampler,
-    gpu: Probe<bool, GpuSample>,
+    gpu: Probe<(), GpuSample>,
+    drivers: Option<Probe<Vec<Coverage>, Vec<GpuAdapter>>>,
     power: Probe<(), PowerSample>,
     first: bool,
 }
@@ -26,12 +27,10 @@ impl Sampler {
             host: HostSampler::new(),
             gpu: Probe::spawn(
                 "WinRes GPU",
-                move || GpuSampler::with_sensors(gpu_sensors),
-                |gpu, enabled| {
-                    gpu.set_sensors_enabled(enabled);
-                    gpu.sample()
-                },
+                || GpuSampler::new(Source::Counters),
+                |gpu, ()| gpu.sample(&[]),
             ),
+            drivers: gpu_sensors.then(Self::driver_probe),
             power: Probe::spawn("WinRes power", PowerSampler::new, |power, ()| {
                 power.sample()
             }),
@@ -39,15 +38,51 @@ impl Sampler {
         }
     }
 
+    fn driver_probe() -> Probe<Vec<Coverage>, Vec<GpuAdapter>> {
+        Probe::spawn(
+            "WinRes GPU sensors",
+            || GpuSampler::new(Source::Drivers),
+            |gpu, rows: Vec<Coverage>| gpu.sample(&rows).adapters,
+        )
+    }
+
+    fn read_drivers(&mut self, enabled: bool, gpu: &mut GpuSample, deadline: Instant) {
+        if self.drivers.as_ref().is_some_and(|p| {
+            p.requests.is_none() && p.owner.as_ref().is_none_or(JoinHandle::is_finished)
+        }) {
+            self.drivers = None;
+        }
+        if !enabled {
+            // Disconnect without joining a stalled teardown on the monitor.
+            // A quick re-enable waits for the same owner to finish first.
+            if let Some(p) = &mut self.drivers {
+                p.requests.take();
+            }
+            return;
+        }
+        if gpu.adapters.is_empty() || Instant::now() >= deadline {
+            return;
+        }
+        let driver = self.drivers.get_or_insert_with(Self::driver_probe);
+        if driver.request(gpu.coverage(), deadline)
+            && let Some(readings) = driver.receive(deadline)
+        {
+            gpu.merge_drivers(readings);
+        }
+    }
+
     pub(super) fn sample(&mut self, gpu_sensors: bool) -> Sample {
         let start = Instant::now();
         let deadline = start + Duration::from_millis(if self.first { 900 } else { 180 });
         self.first = false;
-        self.gpu.request(gpu_sensors, deadline);
+        self.gpu.request((), deadline);
         self.power.request((), deadline);
+        let host = self.host.sample();
+        let mut gpu = self.gpu.receive(deadline).unwrap_or_default();
+        self.read_drivers(gpu_sensors, &mut gpu, deadline);
         let mut sample = Sample {
-            host: self.host.sample(),
-            gpu: self.gpu.receive(deadline).unwrap_or_default(),
+            host,
+            gpu,
             power: self.power.receive(deadline).unwrap_or_default(),
             collection_ms: 0.0,
         };
@@ -59,8 +94,11 @@ impl Sampler {
 
 impl Drop for Sampler {
     fn drop(&mut self) {
-        // Signal both owners before waiting for either to release its handles.
+        // Signal all owners before waiting for any to release its handles.
         self.gpu.requests.take();
+        if let Some(p) = &mut self.drivers {
+            p.requests.take();
+        }
         self.power.requests.take();
     }
 }
@@ -170,6 +208,45 @@ mod tests {
     use std::rc::Rc;
 
     const GUARD: Duration = Duration::from_secs(5);
+
+    #[test]
+    fn blocked_gpu_driver_does_not_replace_fresh_counter_data() {
+        let mut sampler = Sampler::new(false);
+        assert!(sampler.drivers.is_none());
+        let (release, wait) = mpsc::channel();
+        let (entered, started) = mpsc::channel();
+        let mut driver = Probe::spawn(
+            "slow GPU",
+            || (),
+            move |_, _: Vec<Coverage>| {
+                entered.send(()).unwrap();
+                wait.recv_timeout(GUARD).unwrap();
+                vec![GpuAdapter {
+                    power_w: Some(88.0),
+                    ..Default::default()
+                }]
+            },
+        );
+        let until = Instant::now() + GUARD;
+        assert!(driver.request(Vec::new(), until));
+        started.recv_timeout(GUARD).unwrap();
+        assert!(driver.receive(Instant::now()).is_none());
+        sampler.drivers = Some(driver);
+        let mut fresh = GpuSample::default();
+        fresh.adapters.push(GpuAdapter {
+            usage_pct: Some(21.0),
+            ..Default::default()
+        });
+        fresh.processes.entry(42).or_default().usage_pct = Some(11.0);
+        fresh.engines.insert(42, vec![((0, 0, 1), 11.0)]);
+        sampler.read_drivers(true, &mut fresh, until);
+        assert_eq!(fresh.adapters[0].usage_pct, Some(21.0));
+        assert_eq!(fresh.processes[&42].usage_pct, Some(11.0));
+        assert_eq!(fresh.engines[&42][0].1, 11.0);
+        sampler.read_drivers(false, &mut fresh, until);
+        release.send(()).unwrap();
+        assert_eq!(fresh.adapters[0].power_w, None);
+    }
 
     #[test]
     fn ready_reply_survives_another_provider_using_the_entire_budget() {
