@@ -624,7 +624,7 @@ pub fn graph(ui: &Ui, r: Rect, traces: &[Trace], mirrored: bool, axis: bool) {
         );
         return;
     }
-    if axis {
+    {
         let label = match traces[0].metric {
             Metric::Cpu | Metric::Gpu(_) | Metric::Memory | Metric::Vram(_) | Metric::Commit => {
                 format!("0–{top:.0}%")
@@ -641,8 +641,17 @@ pub fn graph(ui: &Ui, r: Rect, traces: &[Trace], mirrored: bool, axis: bool) {
             }
         };
         let font = mono(if g.width() < 190. { 11.0 } else { 12.0 });
-        if label.chars().count() as f32 * font.size * 0.61 + 74. <= g.width() {
+        if axis && label.chars().count() as f32 * font.size * 0.61 + 74. <= g.width() {
             center(&p, g.center().x, r.bottom() - 8., label, font, MUTED);
+        } else if g.height() > 24.0 && g.width() > 60.0 {
+            let max = label.strip_prefix("0–").unwrap_or(&label);
+            let font = mono(10.5);
+            let galley = p.layout_no_wrap(max.to_owned(), font, MUTED);
+            let rect = Rect::from_min_size(g.min + vec2(2., 1.), galley.size() + vec2(6., 2.));
+            if rect.right() <= g.right() {
+                p.rect_filled(rect, 1., Color32::from_rgba_unmultiplied(9, 14, 26, 207));
+                p.galley(rect.min + vec2(3., 1.), galley, MUTED);
+            }
         }
     }
     if !inspect {

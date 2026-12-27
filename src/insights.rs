@@ -4,7 +4,7 @@
 use crate::history::percent;
 use crate::telemetry::{Rail, Sample};
 use std::{
-    collections::{BTreeMap, VecDeque},
+    collections::{BTreeMap, HashMap, VecDeque},
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -95,34 +95,66 @@ pub struct Finding {
     pub age: f32,
     pub value: f64,
     pub actor: Option<Actor>,
+    /// The process name leading for the most time during this busy run.
+    /// Its peak sample may have had a different leader.
+    pub busy_leader: Option<Leader>,
     pub rail: Rail,
     priority: f32,
 }
 
 /// Time for which this executable name led the individual process readings.
 /// This is not cumulative CPU time or a sum over all instances of an app.
+#[derive(Clone, Debug)]
 pub struct Leader {
     pub name: Arc<str>,
     pub seconds: f64,
 }
 
-#[derive(Default)]
-struct Leaders<'a>(BTreeMap<&'a Arc<str>, f64>);
-impl<'a> Leaders<'a> {
-    fn observe(&mut self, actor: Option<&'a Actor>, dt: f64) {
-        if let Some(actor) = actor {
-            *self.0.entry(&actor.name).or_default() += dt;
+/// Bytes counted only while this executable led disk-specific process rates.
+/// Process and physical-disk counters can differ, e.g. due to caching.
+#[derive(Clone, Debug)]
+pub struct DiskLeader {
+    pub name: Arc<str>,
+    pub bytes: u64,
+}
+
+#[derive(Clone, Copy)]
+struct Total<'a> {
+    name: &'a Arc<str>,
+    amount: f64,
+}
+impl Total<'_> {
+    fn timed(self) -> Leader {
+        Leader {
+            name: self.name.clone(),
+            seconds: self.amount,
         }
     }
-    fn longest(self) -> Option<Leader> {
-        // BTreeMap gives ties a deterministic order.
-        self.0
-            .into_iter()
-            .max_by(|a, b| a.1.total_cmp(&b.1))
-            .map(|(name, seconds)| Leader {
-                name: name.clone(),
-                seconds,
-            })
+    fn bytes(self) -> DiskLeader {
+        DiskLeader {
+            name: self.name.clone(),
+            bytes: self.amount.floor() as u64,
+        }
+    }
+}
+
+#[derive(Default)]
+struct Leaders<'a> {
+    totals: BTreeMap<&'a Arc<str>, f64>,
+    top: Option<Total<'a>>,
+}
+impl<'a> Leaders<'a> {
+    fn add(&mut self, name: &'a Arc<str>, amount: f64) {
+        let sum = self.totals.entry(name).or_default();
+        *sum += amount;
+        // Keep a borrowed snapshot of the current leader so extending a
+        // record-long run never needs to rescan or clone the whole map.
+        if self
+            .top
+            .is_none_or(|top| *sum > top.amount || (*sum == top.amount && name > top.name))
+        {
+            self.top = Some(Total { name, amount: *sum });
+        }
     }
 }
 
@@ -130,6 +162,8 @@ impl<'a> Leaders<'a> {
 pub struct Report {
     pub cpu_leader: Option<Leader>,
     pub gpu_leader: Option<Leader>,
+    pub read_leader: Option<DiskLeader>,
+    pub write_leader: Option<DiskLeader>,
     pub cpu_peak_c: Option<f32>,
     pub gpu_peak_c: Option<f32>,
     pub covered: f64,
@@ -144,6 +178,7 @@ pub struct Report {
     pub memory_delta: Option<i64>,
     pub findings: Vec<Finding>,
     measured: [f64; Topic::ALL.len()],
+    peaks: [Option<Finding>; Topic::ALL.len()],
 }
 
 impl Report {
@@ -155,6 +190,62 @@ impl Report {
     pub fn partial(&self, topic: Topic) -> bool {
         self.duration(topic) + 0.01 < self.covered
     }
+
+    /// Highest positive reading, even if a different episode was highlighted.
+    pub fn peak(&self, topic: Topic) -> Option<&Finding> {
+        self.peaks[topic as usize].as_ref()
+    }
+}
+
+type Board = (u64, u32);
+type Source = Option<&'static str>;
+
+/// Inline a single GPU. For multiple cards the canonical order is independent
+/// of which one Windows currently lists first.
+#[derive(Eq, Hash, PartialEq)]
+enum Boards {
+    None,
+    One((Board, Source)),
+    Multiple(Vec<(Board, Source)>),
+}
+
+/// A rail label alone cannot distinguish PSU input from battery discharge,
+/// or a full board reading from the ASIC sensor on the same graphics card.
+#[derive(Eq, Hash, PartialEq)]
+struct Meter {
+    rail: Rail,
+    host: Source,
+    boards: Boards,
+}
+impl Meter {
+    fn capture(s: &Sample, rail: Rail) -> Self {
+        let host = match rail {
+            Rail::System => s.power.total_source,
+            Rail::Package | Rail::Components => s.power.cpu_source,
+            _ => None,
+        };
+        let boards = if matches!(rail, Rail::Components | Rail::Graphics) {
+            let mut ids = s
+                .gpu
+                .adapters
+                .iter()
+                .filter(|g| g.dedicated)
+                .map(|g| ((g.luid, g.physical_index), g.power_source));
+            match (ids.next(), ids.next()) {
+                (Some(first), Some(second)) => {
+                    let mut all = vec![first, second];
+                    all.extend(ids);
+                    all.sort_unstable();
+                    Boards::Multiple(all)
+                }
+                (Some(first), None) => Boards::One(first),
+                _ => Boards::None,
+            }
+        } else {
+            Boards::None
+        };
+        Self { rail, host, boards }
+    }
 }
 
 struct Observation {
@@ -164,12 +255,9 @@ struct Observation {
     actors: [Option<Actor>; 6],
     cpu_c: Option<f32>,
     gpu_c: Option<f32>,
-    rail: Rail,
+    meter: Meter,
     memory: Option<(u64, u64)>,
-    gpu: Option<(u64, u32)>,
-    // The primary adapter is already identified above. Only allocate for
-    // additional discrete boards that contribute to the combined reading.
-    other_boards: Vec<(u64, u32)>,
+    gpu: Option<Board>,
 }
 
 impl Observation {
@@ -204,7 +292,8 @@ impl Observation {
                         continue;
                     }
                     let mut consider = |i: usize, value: f64| {
-                        if value > 0. && best[i].is_none_or(|(_, v)| value > v) {
+                        if value.is_finite() && value > 0. && best[i].is_none_or(|(_, v)| value > v)
+                        {
                             best[i] = Some((&p.name, value));
                         }
                     };
@@ -244,18 +333,6 @@ impl Observation {
                 }
             }
         }
-        let mut other_boards = Vec::new();
-        if matches!(rail, Rail::Components | Rail::Graphics) {
-            other_boards.extend(
-                s.gpu
-                    .adapters
-                    .iter()
-                    .skip(1)
-                    .filter(|g| g.dedicated)
-                    .map(|g| (g.luid, g.physical_index)),
-            );
-            other_boards.sort_unstable();
-        }
         Self {
             at,
             baseline: !ready,
@@ -263,11 +340,14 @@ impl Observation {
             actors,
             cpu_c: s.power.cpu_temp_c.filter(|v| v.is_finite()),
             gpu_c: gpu.and_then(|g| g.temp_c).filter(|v| v.is_finite()),
-            rail,
+            meter: Meter::capture(s, rail),
             memory: (h.memory.total > 0).then_some((h.memory.used, h.memory.total)),
             gpu: gpu.map(|g| (g.luid, g.physical_index)),
-            other_boards,
         }
+    }
+
+    fn value(&self, topic: Topic) -> Option<f64> {
+        self.values[topic as usize].filter(|v| v.is_finite() && *v >= 0.)
     }
 
     fn shared_name(&self, name: &str) -> Option<Arc<str>> {
@@ -278,7 +358,7 @@ impl Observation {
             .map(|a| a.name.clone())
     }
 
-    fn actor(&self, topic: Topic) -> Option<Actor> {
+    fn actor(&self, topic: Topic) -> Option<&Actor> {
         let index = match topic {
             Cpu => 0,
             Gpu => 1,
@@ -288,8 +368,51 @@ impl Observation {
             Write => 5,
             _ => return None,
         };
-        self.actors[index].clone()
+        self.actors[index].as_ref()
     }
+}
+
+/// Use the latest observed primary GPU. For energy, favor the broadest
+/// meter with at least half as much measured time as the best-covered one.
+/// A short outage or a fleeting new meter cannot erase a long history.
+/// Within a scope prefer more time, then the most recent reading.
+fn sources<'a>(
+    intervals: impl Iterator<Item = (&'a Observation, Duration, Duration)>,
+) -> (Option<Board>, Option<&'a Meter>) {
+    let mut gpu = None;
+    let mut coverage = HashMap::new();
+    for (r, _, dt) in intervals {
+        if dt.is_zero() {
+            continue;
+        }
+        if r.gpu_c.is_some() || r.value(Gpu).is_some() || r.value(Vram).is_some() {
+            gpu = r.gpu;
+        }
+        if r.value(Power).is_some() {
+            let (observed, last) = coverage.entry(&r.meter).or_insert((Duration::ZERO, r.at));
+            *observed += dt;
+            *last = r.at;
+        }
+    }
+    let longest = coverage
+        .values()
+        .map(|&(dt, _)| dt)
+        .max()
+        .unwrap_or_default();
+    let meter = coverage
+        .into_iter()
+        .filter(|(_, (dt, _))| *dt * 2 >= longest)
+        .max_by_key(|(meter, (dt, last))| {
+            let scope = match meter.rail {
+                Rail::System => 3,
+                Rail::Components => 2,
+                Rail::Package | Rail::Graphics => 1,
+                Rail::Unavailable => 0,
+            };
+            (scope, *dt, *last)
+        })
+        .map(|(meter, _)| meter);
+    (gpu, meter)
 }
 
 #[derive(Default)]
@@ -347,42 +470,54 @@ impl Journal {
             return Report::default();
         };
         let selected = self.records.back().unwrap();
-        let window = seconds.min(3600) as f64;
+        let window = Duration::from_secs(seconds.min(3600));
         let mut report = Report::default();
-        let age = |r: &Observation| end.saturating_duration_since(r.at).as_secs_f64();
+        let age = |r: &Observation| end.saturating_duration_since(r.at);
         let start = self
             .records
             .partition_point(|r| age(r) >= window)
             .saturating_sub(1);
-        let mut prev = None;
+        // Both source selection and integration see exactly the same clipped
+        // intervals. Keep zero-duration entries to mark interruptions.
+        let intervals = || {
+            let mut prev = None;
+            self.records.range(start..).map(move |r| {
+                let now = age(r);
+                let elapsed = prev
+                    .replace(r.at)
+                    .map_or(Duration::ZERO, |last| r.at.saturating_duration_since(last));
+                let dt = if r.baseline || elapsed > MAX_GAP {
+                    Duration::ZERO
+                } else {
+                    elapsed.min(window.saturating_sub(now))
+                };
+                (r, now, dt)
+            })
+        };
+        let (gpu, meter) = sources(intervals());
         let mut accum: [Track; 9] = std::array::from_fn(|_| Track::default());
-        let mut cpu_leaders = Leaders::default();
-        let mut gpu_leaders = Leaders::default();
         let mut cpu_minutes = Minutes::default();
         let mut gpu_minutes = Minutes::default();
         let mut ram = RamSpan::default();
-        for r in self.records.range(start..) {
-            let now = age(r);
+        for (r, now, dt) in intervals() {
             // RAM levels are instantaneous, so an in-window baseline is a
             // valid starting value even though it supplies no rate interval.
             if now <= window {
                 ram.observe(r);
             }
-            let elapsed = prev
-                .replace(r.at)
-                .map_or(Duration::ZERO, |last| r.at.saturating_duration_since(last));
-            let dt = elapsed.as_secs_f64().min((window - now).max(0.));
-            if r.baseline || elapsed > MAX_GAP || dt <= 0. {
+            if dt.is_zero() {
                 for t in &mut accum {
                     t.gap();
                 }
                 continue;
             }
+            let now = now.as_secs_f64();
+            let dt = dt.as_secs_f64();
             report.covered += dt;
             if let Some(c) = r.cpu_c {
                 report.cpu_peak_c = Some(report.cpu_peak_c.map_or(c, |v| v.max(c)));
             }
-            if r.gpu == selected.gpu
+            if r.gpu == gpu
                 && let Some(c) = r.gpu_c
             {
                 report.gpu_peak_c = Some(report.gpu_peak_c.map_or(c, |v| v.max(c)));
@@ -391,25 +526,12 @@ impl Journal {
                 let idx = topic as usize;
                 // Do not blend board identities or different electrical scopes.
                 let same_source = match topic {
-                    Gpu | Vram => r.gpu == selected.gpu,
-                    Power => {
-                        r.rail == selected.rail
-                            && (!matches!(r.rail, Rail::Components | Rail::Graphics)
-                                || (r.gpu == selected.gpu
-                                    && r.other_boards == selected.other_boards))
-                    }
+                    Gpu | Vram => r.gpu == gpu,
+                    Power => Some(&r.meter) == meter,
                     _ => true,
                 };
-                if same_source && let Some(v) = r.values[idx].filter(|x| x.is_finite() && *x >= 0.)
-                {
+                if same_source && let Some(v) = r.value(topic) {
                     accum[idx].record(topic, r, v, dt);
-                    if v > 0. {
-                        match topic {
-                            Cpu => cpu_leaders.observe(r.actors[0].as_ref(), dt),
-                            Gpu => gpu_leaders.observe(r.actors[1].as_ref(), dt),
-                            _ => (),
-                        }
-                    }
                     if now < 120.0 {
                         match topic {
                             Cpu => cpu_minutes.record(v, now, dt),
@@ -423,8 +545,10 @@ impl Journal {
             }
         }
         report.measured = std::array::from_fn(|i| accum[i].duration);
-        report.cpu_leader = cpu_leaders.longest();
-        report.gpu_leader = gpu_leaders.longest();
+        report.cpu_leader = accum[Cpu as usize].leaders.top.map(Total::timed);
+        report.gpu_leader = accum[Gpu as usize].leaders.top.map(Total::timed);
+        report.read_leader = accum[Read as usize].leaders.top.map(Total::bytes);
+        report.write_leader = accum[Write as usize].leaders.top.map(Total::bytes);
         report.cpu = accum[Cpu as usize].average();
         report.gpu = accum[Gpu as usize].average();
         report.cpu_trend = cpu_minutes.trend();
@@ -438,7 +562,9 @@ impl Journal {
         let pair = |a, b| Some((integral(a)?.round() as u64, integral(b)?.round() as u64));
         report.network = pair(Download, Upload);
         report.disk = pair(Read, Write);
-        report.energy = integral(Power).map(|ws| (selected.rail, ws / 3600.0));
+        report.energy = meter
+            .zip(integral(Power))
+            .map(|(m, ws)| (m.rail, ws / 3600.0));
         if let Some((delta, span)) = ram.change(selected)
             && let Some((last, cap)) = selected.memory
         {
@@ -452,6 +578,7 @@ impl Journal {
                     age: 0.,
                     value: last as f64,
                     actor: None,
+                    busy_leader: None,
                     rail: Rail::Unavailable,
                     priority: 73.0,
                 });
@@ -459,8 +586,11 @@ impl Journal {
         }
         for topic in Topic::ALL {
             let t = &accum[topic as usize];
-            if let Some(finding) = t.finding(topic, end) {
-                report.findings.push(finding);
+            if let Some(peak) = t.peak_finding(topic, end) {
+                report
+                    .findings
+                    .push(t.episode(topic, end).unwrap_or_else(|| peak.clone()));
+                report.peaks[topic as usize] = Some(peak);
             }
         }
         report.findings.sort_by(|a, b| {
@@ -575,23 +705,48 @@ impl Baseline {
     }
 }
 
+#[derive(Clone, Copy)]
+struct Burst<'a> {
+    peak: Peak<'a>,
+    multiple: f32,
+    bytes: f64,
+}
+
+impl Burst<'_> {
+    fn priority(self) -> f32 {
+        // Ratios against a near-idle baseline can be enormous. A sustained
+        // transfer should outrank a tiny blip, even at a much lower ratio.
+        let volume = (self.bytes / MIB).max(1.).log2().min(9.) as f32;
+        64. + self.multiple.log2().min(4.) + 2. * volume
+    }
+}
+
 #[derive(Default)]
 struct Track<'a> {
     integral: f64,
     duration: f64,
     peak: Option<Peak<'a>>,
+    leaders: Leaders<'a>,
     run: f64,
     run_peak: Option<Peak<'a>>,
+    run_leaders: Leaders<'a>,
     longest: f64,
     longest_peak: Option<Peak<'a>>,
     longest_end: Option<Instant>,
+    longest_leader: Option<Total<'a>>,
     baseline: Baseline,
-    spike: Option<(Peak<'a>, f32)>,
+    burst: Option<Burst<'a>>,
+    spike: Option<Burst<'a>>,
 }
 impl<'a> Track<'a> {
-    fn gap(&mut self) {
+    fn end_run(&mut self) {
         self.run = 0.0;
         self.run_peak = None;
+        self.run_leaders = Leaders::default();
+    }
+    fn gap(&mut self) {
+        self.end_run();
+        self.burst = None;
         self.baseline = Baseline::default();
     }
     fn average(&self) -> Option<f64> {
@@ -608,11 +763,22 @@ impl<'a> Track<'a> {
         if self.peak.is_none_or(|p| value >= p.value) {
             self.peak = Some(point);
         }
+        let actor = at.actor(topic);
+        if let Some(actor) = actor {
+            match topic {
+                Cpu | Gpu if value > 0. => self.leaders.add(&actor.name, dt),
+                Read | Write => self.leaders.add(&actor.name, actor.value * dt),
+                _ => {}
+            }
+        }
         if topic
             .threshold()
             .is_some_and(|threshold| value >= threshold)
         {
             self.run += dt;
+            if let Some(actor) = actor {
+                self.run_leaders.add(&actor.name, dt);
+            }
             if self.run_peak.is_none_or(|p| value >= p.value) {
                 self.run_peak = Some(point);
             }
@@ -620,27 +786,69 @@ impl<'a> Track<'a> {
                 self.longest = self.run;
                 self.longest_peak = self.run_peak;
                 self.longest_end = Some(at.at);
+                self.longest_leader = self.run_leaders.top;
             }
-        } else {
-            self.run = 0.;
-            self.run_peak = None;
+        } else if self.run > 0. {
+            self.end_run();
         }
         if topic.transfer() {
             if value >= topic.event_floor()
                 && let Some(multiple) = self.baseline.multiple(value)
-                && self.spike.is_none_or(|(prior, factor)| {
-                    value > prior.value || (value == prior.value && multiple > factor)
-                })
             {
-                self.spike = Some((point, multiple));
+                let current = self.burst.get_or_insert(Burst {
+                    peak: point,
+                    multiple,
+                    bytes: 0.,
+                });
+                current.bytes += value * dt;
+                if value > current.peak.value
+                    || (value == current.peak.value && multiple > current.multiple)
+                {
+                    current.peak = point;
+                    current.multiple = multiple;
+                }
+                if self.spike.is_none_or(|best| {
+                    current.peak.value > best.peak.value
+                        || (current.peak.value == best.peak.value && current.bytes >= best.bytes)
+                }) {
+                    self.spike = Some(*current);
+                }
+            } else {
+                self.burst = None;
             }
             self.baseline.push(value, dt);
         }
     }
 
-    fn finding(&self, topic: Topic, end: Instant) -> Option<Finding> {
+    fn peak_finding(&self, topic: Topic, end: Instant) -> Option<Finding> {
         let peak = self.peak?;
-        let (point, pattern, priority) = if self.longest >= 20. {
+        if peak.value <= 0.0 {
+            return None;
+        }
+        let priority = match topic {
+            Cpu => 36. + peak.value as f32 * 0.28,
+            Gpu => 29. + peak.value as f32 * 0.33,
+            Memory | Vram => 20. + peak.value as f32 * 0.38,
+            Power => 31.,
+            _ => {
+                let magnitude = (peak.value / topic.event_floor()).max(0.001).log2() as f32;
+                (38. + 5. * magnitude).clamp(8., 66.)
+            }
+        };
+        Some(Finding {
+            topic,
+            pattern: Pattern::Peak,
+            priority,
+            age: end.saturating_duration_since(peak.at.at).as_secs_f32(),
+            value: peak.value,
+            actor: peak.at.actor(topic).cloned(),
+            busy_leader: None,
+            rail: peak.at.meter.rail,
+        })
+    }
+
+    fn episode(&self, topic: Topic, end: Instant) -> Option<Finding> {
+        let (point, pattern, priority, at) = if self.longest >= 20. {
             let bonus = (self.longest as f32 / 60.0).min(8.);
             (
                 self.longest_peak?,
@@ -648,35 +856,18 @@ impl<'a> Track<'a> {
                     seconds: self.longest as f32,
                 },
                 90. + bonus,
+                self.longest_end?,
             )
-        } else if let Some((point, multiple)) = self.spike {
+        } else {
+            let burst = self.spike?;
             (
-                point,
-                Pattern::Burst { multiple },
-                75. + multiple.log2().min(10.),
+                burst.peak,
+                Pattern::Burst {
+                    multiple: burst.multiple,
+                },
+                burst.priority(),
+                burst.peak.at.at,
             )
-        } else {
-            // A quiet machine still gets useful peak readings, without the
-            // language of an alarm. Skip zero activity and unmeasured rails.
-            if peak.value <= 0.0 {
-                return None;
-            }
-            let rank = match topic {
-                Cpu => 36. + peak.value as f32 * 0.28,
-                Gpu => 29. + peak.value as f32 * 0.33,
-                Memory | Vram => 20. + peak.value as f32 * 0.38,
-                Power => 31.,
-                _ => {
-                    let magnitude = (peak.value / topic.event_floor()).max(0.001).log2() as f32;
-                    (38. + 5. * magnitude).clamp(8., 66.)
-                }
-            };
-            (peak, Pattern::Peak, rank)
-        };
-        let at = if matches!(pattern, Pattern::Busy { .. }) {
-            self.longest_end?
-        } else {
-            point.at.at
         };
         Some(Finding {
             topic,
@@ -684,8 +875,9 @@ impl<'a> Track<'a> {
             priority,
             age: end.saturating_duration_since(at).as_secs_f32(),
             value: point.value,
-            actor: point.at.actor(topic),
-            rail: point.at.rail,
+            actor: point.at.actor(topic).cloned(),
+            busy_leader: self.longest_leader.map(Total::timed),
+            rail: point.at.meter.rail,
         })
     }
 }

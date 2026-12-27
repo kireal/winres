@@ -160,6 +160,19 @@ fn redaction_hides_process_names_and_preserves_memory_change() {
     let mut from = Journal::default();
     let start = Instant::now();
     let mut s = fixture();
+    s.host.disk.read_bps = 1 << 20;
+    s.host.processes[0].read_bps = 1 << 20;
+    s.gpu.adapters.push(GpuAdapter {
+        usage_pct: Some(95.),
+        ..Default::default()
+    });
+    s.gpu.adapters[0].processes.insert(
+        1,
+        crate::telemetry::gpu::ProcessGpu {
+            usage_pct: Some(80.),
+            ..Default::default()
+        },
+    );
     for i in 0..=32 {
         if i == 31 {
             s.host.memory.used += 1 << 30;
@@ -169,8 +182,17 @@ fn redaction_hides_process_names_and_preserves_memory_change() {
     let mut journal = Journal::default();
     journal.append(from, true);
     let report = journal.report(900);
-    assert!(report.findings.iter().all(|f| f.actor.is_none()));
+    assert!(
+        report
+            .findings
+            .iter()
+            .chain(report.peaks.iter().flatten())
+            .all(|f| f.actor.is_none() && f.busy_leader.is_none())
+    );
     assert!(report.cpu_leader.is_none() && report.gpu_leader.is_none());
+    assert!(report.read_leader.is_none() && report.write_leader.is_none());
+    assert_eq!(report.peak(Gpu).unwrap().value, 95.);
+    assert_eq!(report.disk, Some((32 << 20, 32 << 20)));
     assert!(
         report
             .findings
@@ -229,6 +251,8 @@ fn busy_age_tracks_run_end_while_actor_tracks_peak() {
     assert_eq!(event.pattern, Pattern::Busy { seconds: 24. });
     assert_eq!((event.age, event.value), (0., 99.));
     assert_eq!(event.actor.as_ref().unwrap().name.as_ref(), "peak.exe");
+    let leader = event.busy_leader.as_ref().unwrap();
+    assert_eq!((&*leader.name, leader.seconds), ("other.exe", 23.));
     s.host.cpu_pct = 5.;
     for t in 25..=39 {
         journal.push(start + Duration::from_secs(t), &s, true);
@@ -340,7 +364,7 @@ fn repeated_actor_names_share_storage_across_metrics_and_inbox_batches() {
     let mut inbox = Journal::default();
     inbox.push(start + Duration::from_secs(2), &s, true);
     journal.append(inbox, false);
-    let first = journal.records[0].actor(Cpu).unwrap().name;
+    let first = journal.records[0].actor(Cpu).unwrap().name.clone();
     for observation in &journal.records {
         for topic in [Cpu, Write] {
             assert!(Arc::ptr_eq(&first, &observation.actor(topic).unwrap().name));
@@ -408,4 +432,297 @@ fn peak_temperatures_skip_gaps_and_previous_graphics_cards() {
         (Some(63.), Some(48.))
     );
     assert_eq!(j.report(5).cpu_peak_c, Some(52.));
+}
+
+#[test]
+fn dropout_preserves_previous_gpu_and_energy_only_for_measured_intervals() {
+    let start = Instant::now();
+    let mut j = Journal::default();
+    let mut s = fixture();
+    s.gpu.adapters.push(GpuAdapter {
+        luid: 42,
+        dedicated: true,
+        power_w: Some(108.),
+        usage_pct: Some(91.),
+        temp_c: Some(57.),
+        vram_total: 8 << 30,
+        vram_used: Some(4 << 30),
+        ..Default::default()
+    });
+    for t in 0..=30 {
+        j.push(start + Duration::from_secs(t), &s, t > 0);
+    }
+    s.gpu.adapters[0].power_w = None;
+    j.push(start + Duration::from_secs(31), &s, true);
+    assert_eq!(j.report(900).energy, Some((Rail::Components, 1.5)));
+    s.gpu.adapters.clear();
+    s.power.cpu_watts = None;
+    j.push(start + Duration::from_secs(32), &s, true);
+    let report = j.report(900);
+    assert_eq!(report.covered, 32.);
+    assert_eq!(report.gpu, Some(91.));
+    assert_eq!(report.gpu_peak_c, Some(57.));
+    assert_eq!(report.peak(Vram).unwrap().value, 50.);
+    assert_eq!(report.duration(Gpu), 31.);
+    assert_eq!(report.duration(Power), 30.);
+    assert!(report.partial(Gpu) && report.partial(Power));
+    assert_eq!(report.energy, Some((Rail::Components, 1.5)));
+    assert_eq!(report.peak(Power).unwrap().rail, Rail::Components);
+    assert_eq!(
+        report.findings.iter().find(|f| f.topic == Gpu).unwrap().age,
+        1.
+    );
+    assert_eq!(j.report(2).energy, Some((Rail::Package, 72. / 3600.)));
+    assert_eq!(j.report(1).energy, None);
+    assert_eq!(j.report(1).gpu, None);
+}
+
+#[test]
+fn energy_selection_uses_clipped_time_and_skips_sleep_and_pause() {
+    let start = Instant::now();
+    let mut j = Journal::default();
+    let mut s = fixture();
+    for t in [0, 5, 10, 15, 20, 25, 30] {
+        j.push(start + Duration::from_secs(t), &s, t > 0);
+    }
+    s.power.total_watts = Some(180.);
+    // Large numbers of fast samples still only cover five seconds.
+    for i in 1..=10 {
+        j.push(start + Duration::from_millis(30_000 + i * 500), &s, true);
+    }
+    assert_eq!(j.report(900).energy, Some((Rail::Package, 0.6)));
+    assert_eq!(j.report(16).duration(Power), 11.);
+    assert_eq!(j.report(15).energy, Some((Rail::System, 0.25)));
+    s.power.total_watts = Some(999.);
+    s.gpu.adapters.push(GpuAdapter {
+        usage_pct: Some(100.),
+        ..Default::default()
+    });
+    j.push(start + Duration::from_secs(60), &s, true);
+    j.push(start + Duration::from_secs(65), &s, false);
+    let report = j.report(900);
+    assert_eq!(report.gpu, None);
+    assert_eq!(report.duration(Power), 30.);
+    assert_eq!(report.energy, Some((Rail::Package, 0.6)));
+    assert_eq!(j.report(30).energy, None);
+}
+
+#[test]
+fn energy_matches_only_contributing_boards_regardless_of_adapter_order() {
+    let start = Instant::now();
+    let mut j = Journal::default();
+    let mut s = fixture();
+    for id in 0..3 {
+        s.gpu.adapters.push(GpuAdapter {
+            luid: id,
+            dedicated: id > 0,
+            power_w: Some(54.),
+            usage_pct: Some(id as f32 * 10.),
+            ..Default::default()
+        });
+    }
+    for t in 0..=3 {
+        j.push(start + Duration::from_secs(t), &s, t > 0);
+        s.gpu.adapters.rotate_left(1);
+    }
+    let report = j.report(900);
+    assert_eq!(report.gpu, Some(0.));
+    assert_eq!(report.duration(Gpu), 1.);
+    assert_eq!(report.energy, Some((Rail::Components, 0.15)));
+    assert_eq!(report.duration(Power), 3.);
+}
+
+#[test]
+fn identical_rail_and_board_still_require_the_same_meter() {
+    let start = Instant::now();
+    let mut j = Journal::default();
+    let mut s = fixture();
+    s.power.cpu_source = Some("Windows RAPL package");
+    s.gpu.adapters.push(GpuAdapter {
+        dedicated: true,
+        power_w: Some(108.),
+        power_source: Some("HWiNFO board"),
+        ..Default::default()
+    });
+    for t in 0..=6 {
+        if t == 5 {
+            s.gpu.adapters[0].power_w = Some(32.);
+            s.gpu.adapters[0].power_source = Some("HWiNFO ASIC");
+        }
+        if t == 6 {
+            s.power.cpu_source = Some("Windows CPU rails");
+        }
+        j.push(start + Duration::from_secs(t), &s, t > 0);
+    }
+    let report = j.report(900);
+    assert_eq!(report.duration(Power), 4.);
+    assert_eq!(report.energy, Some((Rail::Components, 0.2)));
+    assert_eq!(j.report(2).duration(Power), 1.);
+
+    for t in 7..=10 {
+        s.power.total_source = Some(if t == 10 {
+            "Battery discharge"
+        } else {
+            "PSU input"
+        });
+        s.power.total_watts = Some(if t == 10 { 50. } else { 240. });
+        j.push(start + Duration::from_secs(t), &s, true);
+    }
+    let report = j.report(4);
+    assert_eq!(report.duration(Power), 3.);
+    assert_eq!(report.energy, Some((Rail::System, 0.2)));
+}
+
+#[test]
+fn busy_leader_is_weighted_within_one_run_and_independent_of_absolute_peak() {
+    let start = Instant::now();
+    let mut j = Journal::default();
+    let mut s = fixture();
+    for (t, name, pct) in [
+        (0, "baseline", 100.),
+        (5, "long", 90.),
+        (10, "long", 90.),
+        (15, "long", 90.),
+        (16, "short", 94.),
+        (17, "short", 90.),
+        (18, "short", 90.),
+        (19, "short", 90.),
+        (20, "short", 90.),
+        (21, "paused", 100.),
+        (26, "outside", 99.),
+        (31, "outside", 90.),
+        (36, "outside", 90.),
+        (41, "outside", 40.),
+    ] {
+        s.host.processes[0].name = name.into();
+        s.host.cpu_pct = pct;
+        j.push(start + Duration::from_secs(t), &s, t != 0 && t != 21);
+    }
+    let report = j.report(900);
+    let f = &report.findings[0];
+    assert_eq!(f.pattern, Pattern::Busy { seconds: 20. });
+    assert_eq!((f.age, f.value), (21., 94.));
+    assert_eq!(&*f.actor.as_ref().unwrap().name, "short");
+    let leader = f.busy_leader.as_ref().unwrap();
+    assert_eq!((&*leader.name, leader.seconds), ("long", 15.));
+    let peak = report.peak(Cpu).unwrap();
+    assert_eq!((peak.age, peak.value), (15., 99.));
+    assert_eq!(&*peak.actor.as_ref().unwrap().name, "outside");
+    assert!(peak.busy_leader.is_none());
+    assert_eq!(&*report.cpu_leader.unwrap().name, "outside");
+}
+
+#[test]
+fn process_disk_bytes_use_rates_and_actual_time_at_both_cadences() {
+    for step_ms in [500, 5_000] {
+        let mut j = Journal::default();
+        let start = Instant::now();
+        let mut s = fixture();
+        s.host.disk.write_bps = 12 << 20;
+        s.host.disk.read_bps = 15 << 20;
+        s.host.processes[0].write_bps = 10 << 20;
+        s.host.processes.push(ProcessSample {
+            pid: 2,
+            name: "reader.exe".into(),
+            rates_valid: true,
+            disk_specific: true,
+            read_bps: 11 << 20,
+            ..Default::default()
+        });
+        for i in 0..=60_000 / step_ms {
+            j.push(start + Duration::from_millis(i * step_ms), &s, i > 0);
+        }
+        let report = j.report(900);
+        let read = report.read_leader.unwrap();
+        let write = report.write_leader.unwrap();
+        assert_eq!((&*read.name, read.bytes), ("reader.exe", 660 << 20));
+        assert_eq!((&*write.name, write.bytes), ("work.exe", 600 << 20));
+        assert_eq!(j.report(3).write_leader.unwrap().bytes, 30 << 20);
+    }
+}
+
+#[test]
+fn disk_leaders_exclude_gaps_generic_io_and_unobserved_intervals() {
+    let mut j = Journal::default();
+    let start = Instant::now();
+    let mut s = fixture();
+    for t in [0, 5, 6, 7, 8, 9, 10, 11, 12, 50, 55] {
+        let p = &mut s.host.processes[0];
+        let steady = t == 5 || t == 55;
+        p.name = if steady { "steady" } else { "spike" }.into();
+        p.write_bps = (if steady { 10 } else { 35 }) << 20;
+        p.disk_specific = t != 8;
+        p.rates_valid = t != 9;
+        s.host.disk.valid = t != 10;
+        s.host.processes_valid = t != 11;
+        j.push(start + Duration::from_secs(t), &s, t > 0 && t != 12);
+    }
+    let leader = j.report(900).write_leader.unwrap();
+    assert_eq!((&*leader.name, leader.bytes), ("steady", 100 << 20));
+    // After t=7 there is only one valid measurement, from t=50 to t=55.
+    assert_eq!(j.report(48).write_leader.unwrap().bytes, 50 << 20);
+    assert!(j.report(900).read_leader.is_none());
+}
+
+#[test]
+fn absolute_peak_is_independent_of_a_later_smaller_burst() {
+    let start = Instant::now();
+    let mut j = Journal::default();
+    let mut s = fixture();
+    for t in 0..=66 {
+        let (name, mib) = match t {
+            1 => ("early", 500),
+            66 => ("late", 10),
+            _ => ("steady", 1),
+        };
+        s.host.disk.write_bps = mib << 20;
+        s.host.processes[0].name = name.into();
+        s.host.processes[0].write_bps = mib << 20;
+        j.push(start + Duration::from_secs(t), &s, t > 0);
+    }
+    let report = j.report(900);
+    let burst = report.findings.iter().find(|f| f.topic == Write).unwrap();
+    assert!(matches!(burst.pattern, Pattern::Burst { .. }));
+    assert_eq!(burst.value, 10. * MIB);
+    assert_eq!(&*burst.actor.as_ref().unwrap().name, "late");
+    let peak = report.peak(Write).unwrap();
+    assert_eq!(peak.pattern, Pattern::Peak);
+    assert_eq!((peak.value, peak.age), (500. * MIB, 65.));
+    assert_eq!(&*peak.actor.as_ref().unwrap().name, "early");
+    assert_eq!(report.write_leader.unwrap().bytes, 500 << 20);
+}
+
+#[test]
+fn tiny_relative_blips_rank_below_large_ram_changes_but_sustained_transfers_win() {
+    let start = Instant::now();
+    for step_ms in [500, 5_000] {
+        for sustained in [false, true] {
+            let mut j = Journal::default();
+            let mut s = fixture();
+            s.host.cpu_pct = 5.;
+            s.host.memory.total = 32 << 30;
+            for i in 0..=60_000 / step_ms {
+                let t = i * step_ms;
+                if t == 60_000 {
+                    s.host.memory.used += 10 << 30;
+                    s.host.network.down_bps = 1 << 19;
+                }
+                if sustained && t > 50_000 {
+                    s.host.network.down_bps = 50 << 20;
+                }
+                j.push(start + Duration::from_millis(t), &s, t > 0);
+            }
+            let report = j.report(900);
+            let burst = report
+                .findings
+                .iter()
+                .find(|f| f.topic == Download)
+                .unwrap();
+            assert!(matches!(burst.pattern, Pattern::Burst { .. }));
+            assert_eq!(
+                report.findings[0].topic,
+                if sustained { Download } else { Memory }
+            );
+        }
+    }
 }

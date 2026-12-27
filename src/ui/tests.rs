@@ -182,7 +182,8 @@ fn guide_docks_or_overlays_and_does_not_capture_search_shortcuts() {
     assert!(!app.byte_docked(&ctx));
     let _ = render(&ctx, &mut app, vec2(1050., 680.), vec![key(Key::B)]);
     assert_eq!(app.dialog, Some(Dialog::Guide));
-    app.dialog = None;
+    let _ = render(&ctx, &mut app, vec2(1050., 680.), vec![key(Key::B)]);
+    assert_eq!(app.dialog, None);
     app.byte.enabled = true;
     app.table.search("Worker".into());
     let _ = render(&ctx, &mut app, size, vec![]);

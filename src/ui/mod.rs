@@ -198,17 +198,21 @@ impl App {
         }
     }
     fn keyboard(&mut self, ctx: &egui::Context) {
-        if self.dialog.is_some()
-            || ctx.memory(|m| {
-                m.has_focus(table::search_id())
-                    || m.has_focus(byte::input_id())
-                    || m.had_focus_last_frame(byte::input_id())
-                    || m.had_focus_last_frame(table::search_id())
-            })
-        {
+        if ctx.memory(|m| {
+            m.has_focus(table::search_id())
+                || m.has_focus(byte::input_id())
+                || m.had_focus_last_frame(byte::input_id())
+                || m.had_focus_last_frame(table::search_id())
+        }) {
             return;
         }
         let key = |k| ctx.input_mut(|i| i.consume_key(Modifiers::NONE, k));
+        if self.dialog.is_some() {
+            if self.dialog == Some(Dialog::Guide) && key(Key::B) {
+                self.dialog = None;
+            }
+            return;
+        }
         let focus_free = ctx.memory(|m| m.focused().is_none());
         if focus_free && key(Key::Space) {
             self.toggle_pause();
@@ -382,7 +386,14 @@ impl App {
         .enumerate()
         {
             let cell = rect(native_left + i as f32 * buttons, y - 17.0, buttons, 34.0);
-            let response = click(ui, cell, ("window", i));
+            let mut hit = cell;
+            if maxed {
+                hit.set_top(r.top());
+                if i == 2 {
+                    hit.set_right(r.right());
+                }
+            }
+            let response = click(ui, hit, ("window", i));
             let hovered = response.hovered() || response.has_focus();
             if hovered {
                 fill(p, cell, if i == 2 { rgb(0xad394e) } else { RAISED });
@@ -439,7 +450,13 @@ impl App {
         field(
             p,
             speed,
-            if res.hovered() { DIM } else { EDGE },
+            if res.has_focus() {
+                MINT
+            } else if res.hovered() {
+                DIM
+            } else {
+                EDGE
+            },
             if res.hovered() { EDGE } else { RAISED },
         );
         center(

@@ -3,7 +3,7 @@ mod voice;
 use super::{format as fmt, glyph::Glyph, style::*};
 use crate::insights::{Finding, Journal, Pattern, Report, Topic};
 use eframe::egui::*;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use voice::{Ask, Speech, amount, elapsed, wh};
 
 pub const WINDOWS: [u64; 3] = [900, 1800, 3600];
@@ -32,6 +32,8 @@ pub struct Byte {
     talk: Conversation,
     next: usize,
     turn: f64,
+    next_blink: Instant,
+    blinking: bool,
     speech: Speech,
     reset_scroll: bool,
 }
@@ -66,6 +68,8 @@ impl Byte {
             talk: Conversation::Auto,
             next: 0,
             turn: 0.,
+            next_blink: Instant::now() + Duration::from_secs(28),
+            blinking: false,
             speech: voice::answer(Ask::Recap, &Report::default()),
             reset_scroll: true,
         }
@@ -198,6 +202,24 @@ impl Byte {
         self.speak(Conversation::Question(ask));
     }
 
+    /// Start blinks on an existing repaint. The only additional wakeup
+    /// needed is for the end of the blink in a non-animating modal.
+    fn blink(&mut self, ctx: &Context, now: Instant) -> bool {
+        if now < self.next_blink {
+            return self.blinking;
+        }
+        self.blinking = !self.blinking;
+        let wait = if self.blinking {
+            Duration::from_millis(115)
+        } else {
+            Duration::from_secs(31)
+        };
+        self.next_blink = now + wait;
+        if self.blinking {
+            ctx.request_repaint_after(wait);
+        }
+        self.blinking
+    }
     pub fn draw(&mut self, ui: &mut Ui, r: Rect, motion: bool, paused: bool) -> bool {
         if !ui.input(|i| i.pointer.primary_down()) {
             self.refresh();
@@ -241,11 +263,7 @@ impl Byte {
             0
         } else if picture.hovered() {
             1
-        } else if (self.report.covered as u64) % 31 == 28
-            && self
-                .last
-                .is_some_and(|time| time.elapsed().as_millis() < 115)
-        {
+        } else if self.blink(ui.ctx(), Instant::now()) {
             4
         } else {
             self.speech.pose
@@ -299,10 +317,21 @@ impl Byte {
             .shrink2(vec2(11.0, 6.0))
             .with_max_x(bubble.right() - 22.);
         let mut size = if tight { 13. } else { 14. };
-        let mut galley = p.layout(self.speech.text.clone(), sans(size), BRIGHT, area.width());
+        let line = if paused {
+            format!(
+                "At pause • {}",
+                self.speech
+                    .text
+                    .replace("just now", "at the last check")
+                    .replace(" ago", " earlier")
+            )
+        } else {
+            self.speech.text.clone()
+        };
+        let mut galley = p.layout(line.clone(), sans(size), BRIGHT, area.width());
         while galley.size().y > area.height() && size > 11.5 {
             size -= 0.5;
-            galley = p.layout(self.speech.text.clone(), sans(size), BRIGHT, area.width());
+            galley = p.layout(line.clone(), sans(size), BRIGHT, area.width());
         }
         p.with_clip_rect(area).galley(
             pos2(area.left(), area.center().y - galley.size().y / 2.),
@@ -332,7 +361,7 @@ impl Byte {
         self.question(ui, &p, input);
 
         let mut y = input.bottom() + if tight { 5. } else { 8. };
-        if r.height() >= 708. {
+        {
             let cell_width = (w + 5.) / 3.;
             for (i, (ask, label)) in [
                 (Ask::Recap, "Recap"),
@@ -405,7 +434,7 @@ impl Byte {
             &p,
             right_edge,
             y,
-            if paused { "Paused" } else { "Local only" },
+            if paused { "At pause" } else { "Local only" },
             sans(12.5),
             MUTED,
         );
@@ -436,7 +465,7 @@ impl Byte {
             pos2(r.left() + 3., y + heading * 2.),
             pos2(r.right() - 3., r.bottom() - 12.),
         );
-        self.list(ui, list, tight);
+        self.list(ui, list, tight, paused);
         hide
     }
 
@@ -583,7 +612,7 @@ impl Byte {
         }
     }
 
-    fn list(&mut self, ui: &mut Ui, r: Rect, tight: bool) {
+    fn list(&mut self, ui: &mut Ui, r: Rect, tight: bool, paused: bool) {
         if !r.is_positive() {
             return;
         }
@@ -649,6 +678,12 @@ impl Byte {
                 let (title, detail) = voice::event(f);
                 let stamp = if change {
                     "window".into()
+                } else if paused {
+                    if f.age < 2. {
+                        "at pause".into()
+                    } else {
+                        format!("{} prior", elapsed(f.age as f64))
+                    }
                 } else if matches!(f.pattern, Pattern::Busy { .. }) && f.age == 0. {
                     "ongoing".into()
                 } else {

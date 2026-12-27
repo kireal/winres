@@ -9,6 +9,8 @@ pub(super) enum Ask {
     Load,
     Window,
     Spikes,
+    Peaks,
+    DiskLeader(Topic),
     Resource(Topic),
     Change,
     Energy,
@@ -28,11 +30,54 @@ pub(super) fn parse(input: &str) -> (Ask, Option<u64>) {
         .collect();
     let has = |options: &[&str]| words.iter().any(|w| options.contains(w));
     let mut span = None;
+    let gpu = has(&["gpu", "graphics", "video", "graphicscard"]);
+    let cpu = has(&["cpu", "cores", "core", "processor", "threads"]);
+    let actor = has(&[
+        "who",
+        "which",
+        "app",
+        "process",
+        "program",
+        "application",
+        "writer",
+        "reader",
+    ]);
     for (i, word) in words.iter().enumerate() {
         let split = word
             .find(|c: char| !c.is_ascii_digit())
             .unwrap_or(word.len());
         if split == 0 {
+            if matches!(
+                *word,
+                "minutes"
+                    | "minute"
+                    | "mins"
+                    | "min"
+                    | "seconds"
+                    | "second"
+                    | "hours"
+                    | "hour"
+                    | "days"
+                    | "day"
+            ) {
+                let before = i.checked_sub(1).and_then(|prev| words.get(prev)).copied();
+                if before.is_some_and(|w| w.bytes().all(|b| b.is_ascii_digit())) {
+                    continue;
+                }
+                let window = match (*word, before) {
+                    ("minutes" | "mins" | "min", Some("fifteen")) => 900,
+                    ("minutes" | "mins" | "min", Some("thirty")) => 1800,
+                    ("minutes" | "mins" | "min", Some("sixty")) => 3600,
+                    ("hour", _) if has(&["half"]) => 1800,
+                    ("hour", _) if has(&["quarter"]) => 900,
+                    ("hour", _) => 3600,
+                    _ => return (Ask::Window, None),
+                };
+                span = Some(window);
+            }
+            continue;
+        }
+        if *word == "3d" && gpu {
             continue;
         }
         let suffix = if split == word.len() {
@@ -119,10 +164,20 @@ pub(super) fn parse(input: &str) -> (Ask, Option<u64>) {
         "ethernet",
     ]) {
         Ask::Network
-    } else if has(&["writes", "wrote", "write", "writing", "written"]) {
-        Ask::Resource(Write)
-    } else if has(&["read", "reads", "reading"]) {
-        Ask::Resource(Read)
+    } else if has(&["writes", "wrote", "write", "writing", "written", "writer"]) {
+        if actor {
+            Ask::DiskLeader(Write)
+        } else {
+            Ask::Resource(Write)
+        }
+    } else if has(&["read", "reads", "reader"])
+        || (has(&["reading"]) && !cpu && !gpu && !has(&["memory", "ram"]))
+    {
+        if actor {
+            Ask::DiskLeader(Read)
+        } else {
+            Ask::Resource(Read)
+        }
     } else if has(&["disk", "storage", "ssd", "hdd", "io", "drive"]) {
         Ask::Disk
     } else if has(&["gpu", "graphics", "video", "graphicscard"]) {
@@ -148,7 +203,9 @@ pub(super) fn parse(input: &str) -> (Ask, Option<u64>) {
         Ask::Apps
     } else if has(&["average", "averages", "load", "avg"]) {
         Ask::Load
-    } else if has(&["burst", "spikes", "spike", "peaks", "bursts"]) {
+    } else if has(&["peak", "peaks"]) {
+        Ask::Peaks
+    } else if has(&["burst", "spikes", "spike", "bursts"]) {
         Ask::Spikes
     } else if span.is_some()
         || has(&[
@@ -261,7 +318,7 @@ pub(super) fn event(f: &Finding) -> (String, String) {
             } else {
                 format!("{subject} peak")
             };
-            let detail = if let Some(name) = actor {
+            let detail = if let Some(name) = &actor {
                 format!("{value}   ·   {name}")
             } else {
                 value
@@ -269,7 +326,19 @@ pub(super) fn event(f: &Finding) -> (String, String) {
             (title, detail)
         }
     };
-    (title, detail)
+    let lead = match f.pattern {
+        Pattern::Busy { .. } => f.busy_leader.as_ref().map(|l| clean_name(&l.name)),
+        Pattern::Burst { .. } => actor,
+        _ => None,
+    };
+    (
+        title,
+        if let Some(name) = lead {
+            format!("{detail}   ·   {name}")
+        } else {
+            detail
+        },
+    )
 }
 fn mult(m: f32) -> String {
     if m > 999.0 {
@@ -301,26 +370,32 @@ pub(super) fn highlight(f: &Finding) -> Speech {
         Pattern::Busy { seconds } => {
             let t = elapsed(seconds as f64);
             let limit = f.topic.threshold().unwrap_or_default();
-            let detail = match who {
-                Some((name, _)) => format!("{name} led at the peak."),
+            let detail = match &f.busy_leader {
+                Some(lead) => format!(
+                    "{} led for {} of it.",
+                    clean_name(&lead.name),
+                    elapsed(lead.seconds.min(seconds as f64))
+                ),
                 None => format!("The peak was {n}."),
             };
             let when = if f.age == 0.0 {
-                "still going".to_owned()
+                "through my last check".to_owned()
             } else {
                 format!("ended {}", when(f.age))
             };
             say(
-                2,
-                format!("{label} held at {limit:.0}% or higher for {t} ({when}). {detail}"),
+                if f.age < 30. { 2 } else { 0 },
+                format!("{label} held at {limit:.0}%+ for {t} ({when}). {detail}"),
             )
         }
         Pattern::Burst { multiple } => {
-            let who = who.map_or(String::new(), |(name, _)| format!(" {name} led."));
+            let who = who.map_or(String::new(), |(name, v)| {
+                format!(" {name} led at {}.", rate(v))
+            });
             say(
-                3,
+                if f.age < 30. { 3 } else { 0 },
                 format!(
-                    "{label} burst {}! I saw {n}, {} the prior average.{who}",
+                    "{label} reached {n} {}, {} the prior average.{who}",
                     when(f.age),
                     mult(multiple)
                 ),
@@ -336,8 +411,11 @@ pub(super) fn highlight(f: &Finding) -> Speech {
         ),
         Pattern::Peak => match (f.topic, who) {
             (Cpu | Gpu, Some((name, v))) => say(
-                if f.value > 85. { 2 } else { 0 },
-                format!("I saw {label} hit {n}. {name} led that sample at {v:.1}%."),
+                if f.value > 85. && f.age < 30. { 2 } else { 0 },
+                format!(
+                    "I saw {label} hit {n} {}. {name} led at {v:.1}%.",
+                    when(f.age)
+                ),
             ),
             (Memory | Vram, Some((name, v))) => say(
                 0,
@@ -428,6 +506,15 @@ fn load(r: &Report) -> Speech {
     }
 }
 fn recap(r: &Report) -> Speech {
+    // First describe the whole selected window. A brief shift in the
+    // last minute should never displace a longer, more significant episode.
+    if let Some(f) = r
+        .findings
+        .iter()
+        .find(|f| !matches!(f.pattern, Pattern::Peak))
+    {
+        return highlight(f);
+    }
     for (label, trend) in [("CPU", r.cpu_trend), ("GPU", r.gpu_trend)] {
         if let Some((earlier, recent)) = trend
             && (recent - earlier).abs() >= 22.
@@ -440,7 +527,9 @@ fn recap(r: &Report) -> Speech {
             return say(
                 pose,
                 format!(
-                    "{label} load {verb} from {earlier:.0}% to {recent:.0}%, comparing the last two minutes."
+                    "{label} averaged {:.0}% over {}. In the last two minutes it {verb} from {earlier:.0}% to {recent:.0}%.",
+                    if label == "CPU" { r.cpu } else { r.gpu }.unwrap_or_default(),
+                    elapsed(r.duration(if label == "CPU" { Cpu } else { Gpu }))
                 ),
             );
         }
@@ -475,13 +564,6 @@ fn recap(r: &Report) -> Speech {
                 ),
             );
         }
-    }
-    if let Some(f) = r
-        .findings
-        .iter()
-        .find(|f| !matches!(f.pattern, Pattern::Peak))
-    {
-        return highlight(f);
     }
     if let (Some(cpu), Some(gpu)) = (r.cpu, r.gpu)
         && !r.partial(Cpu)
@@ -585,6 +667,31 @@ fn temperatures(r: &Report, chip: Option<Topic>) -> Speech {
     }
 }
 
+fn disk_leader(r: &Report, topic: Topic) -> Speech {
+    let (lead, verb) = if topic == Write {
+        (&r.write_leader, "wrote")
+    } else {
+        (&r.read_leader, "read")
+    };
+    if let Some(leader) = lead {
+        return say(
+            1,
+            format!(
+                "{} {verb} about {} while it led the list. I only counted those intervals.",
+                clean_name(&leader.name),
+                amount(leader.bytes)
+            ),
+        );
+    }
+    if r.duration(topic) > 0. && r.peak(topic).is_none() {
+        return say(0, "I saw no activity in that direction during this window.");
+    }
+    say(
+        0,
+        "I have no matching per-process disk readings. System totals alone can’t identify an app.",
+    )
+}
+
 pub(super) fn answer(ask: Ask, r: &Report) -> Speech {
     match ask {
         Ask::Window => {
@@ -614,43 +721,108 @@ pub(super) fn answer(ask: Ask, r: &Report) -> Speech {
         );
     }
     match ask {
-        Ask::Load=>load(r),
-        Ask::Recap=>recap(r),
-        Ask::Resource(topic)=>{
-            if let Some(f)=r.findings.iter().find(|f|f.topic==topic && !matches!(f.pattern,Pattern::MemoryChange{..})){return highlight(f);}
-            if r.duration(topic)==0.0 {say(0,format!("I don’t have {} readings in this window.",topic.title()))}
-            else {say(0,format!("No {} activity in {} of readings.",topic.title().to_lowercase(),elapsed(r.duration(topic))))}
+        Ask::Load => load(r),
+        Ask::Recap => recap(r),
+        Ask::Resource(topic) => {
+            if let Some(f) = r.peak(topic) {
+                return highlight(f);
+            }
+            if r.duration(topic) == 0.0 {
+                say(0, format!("I don’t have {} readings in this window.", topic.title()))
+            } else {
+                say(0, format!("No {} activity in {} of readings.",
+                    topic.title().to_lowercase(), elapsed(r.duration(topic))))
+            }
         }
-        Ask::Change=>match r.memory_delta {
-            Some(0)=>say(0,"RAM use ended right where it started in the selected window."),
-            Some(delta)=>say(0,format!("RAM use finished {} {} than it started. That’s over {} of readings.",amount(delta.unsigned_abs()),if delta>0{"higher"}else{"lower"},elapsed(r.duration(Memory)))),
-            None=>say(0,"I need continuous, comparable RAM readings to measure a change."),
+        Ask::Change => match r.memory_delta {
+            Some(0) => say(0, "RAM use ended right where it started in the selected window."),
+            Some(delta) => {
+                let direction = if delta>0 { "higher" } else { "lower" };
+                say(0,format!("RAM use finished {} {direction} than it started. That’s over {} of readings.",
+                    amount(delta.unsigned_abs()),elapsed(r.duration(Memory))))
+            }
+            None => say(0, "I need continuous, comparable RAM readings to measure a change."),
         },
-        Ask::Energy=>{
-            if let Some((rail,value))=r.energy {
-                let extra=if rail==crate::telemetry::Rail::Components{" Other parts draw power too."}else{""};
-                say(0,format!("I measured about {} for {} over {}.{extra}",wh(value),rail.label(),elapsed(r.duration(Power))))
-            }else{say(0,"I don’t have a power meter for this window. Open Power to see the available sensors.")}
+        Ask::Energy => {
+            if let Some((rail, value)) = r.energy {
+                let extra = if rail == crate::telemetry::Rail::Components {
+                    " Other parts draw power too."
+                } else { "" };
+                say(0,format!("I measured about {} for {} over {}.{extra}",
+                    wh(value), rail.label(), elapsed(r.duration(Power))))
+            } else {
+                say(0,"I don’t have a power meter for this window. Open Power to see the available sensors.")
+            }
         }
-        Ask::Network=>r.network.map_or_else(
-            ||say(0,"I have no network totals for this window yet."),
-            |(down,up)|say(1,format!("In {}, about {} came in and {} went out across the monitored adapters.",elapsed(r.duration(Download)),amount(down),amount(up)))),
-        Ask::Disk=>r.disk.map_or_else(
-            ||say(0,"I have no disk totals for this window yet."),
-            |(read,write)|say(1,format!("I counted roughly {} read and {} written in {}.",amount(read),amount(write),elapsed(r.duration(Read))))),
-        Ask::Apps=>leaders(r),
-        Ask::Temperatures(chip)=>temperatures(r,chip),
-        Ask::Spikes=>{
-            r.findings.iter().find(|f|matches!(f.pattern,Pattern::Burst{..}))
-                .or_else(||r.findings.iter().find(|f|interesting(f,r)))
-                .map_or_else(||say(1,"No standout spikes yet. I compare bursts against up to a minute of earlier readings."),highlight)
-        }
-        Ask::Help|Ask::Unrecognized|Ask::Window=>unreachable!(),
+        Ask::Network => r.network.map_or_else(
+            || say(0, "I have no network totals for this window yet."),
+            |(down, up)| say(1, format!(
+                "In {}, about {} came in and {} went out across the monitored adapters.",
+                elapsed(r.duration(Download)), amount(down), amount(up)))),
+        Ask::Disk => r.disk.map_or_else(
+            || say(0, "I have no disk totals for this window yet."),
+            |(read, write)| say(1, format!("I counted roughly {} read and {} written in {}.",
+                amount(read), amount(write), elapsed(r.duration(Read))))),
+        Ask::Apps => leaders(r),
+        Ask::DiskLeader(topic) => disk_leader(r, topic),
+        Ask::Peaks => r.findings.iter().find_map(|f| r.peak(f.topic))
+            .map_or_else(|| say(1, "I haven’t recorded an active peak yet."), highlight),
+        Ask::Temperatures(chip) => temperatures(r, chip),
+        Ask::Spikes => r.findings.iter().find(|f|matches!(f.pattern,Pattern::Burst{..}))
+            .map_or_else(|| say(1, "No transfer bursts yet. I compare disk and network rates with up to a minute of earlier readings."), highlight),
+        Ask::Help | Ask::Unrecognized | Ask::Window => unreachable!(),
     }
 }
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn recap_uses_a_sustained_run_and_separates_leaders_peaks_and_spikes() {
+        use crate::telemetry::{Sample, host::ProcessSample};
+        use std::time::{Duration, Instant};
+        let mut s = Sample::default();
+        s.host.cpu_valid = true;
+        s.host.processes_valid = true;
+        s.host.disk.valid = true;
+        s.host.processes.push(ProcessSample {
+            pid: 64,
+            cpu_pct: 20.,
+            name: "worker.exe".into(),
+            disk_specific: true,
+            rates_valid: true,
+            write_bps: 1 << 20,
+            ..Default::default()
+        });
+        let at = Instant::now();
+        let mut journal = Journal::default();
+        for i in 0..=1800 {
+            s.host.cpu_pct = match i {
+                300 => 98.,
+                1..=600 => 90.,
+                1741..=1800 => 51.,
+                _ => 8.,
+            };
+            s.host.disk.write_bps = 1 << 20;
+            s.host.processes[0].name = if i == 300 { "peak.exe" } else { "worker.exe" }.into();
+            journal.push(at + Duration::from_secs(i), &s, i > 0);
+        }
+        let r = journal.report(1800);
+        let recap = answer(Ask::Recap, &r);
+        for snippet in ["10m 00s", "20m ago", "worker.exe"] {
+            assert!(recap.text.contains(snippet), "{}", recap.text);
+        }
+        assert_eq!(recap.pose, 0);
+        assert!(answer(Ask::Resource(Cpu), &r).text.contains("peak.exe"));
+        assert!(
+            answer(Ask::Spikes, &r)
+                .text
+                .starts_with("No transfer bursts")
+        );
+        let disk = answer(Ask::DiskLeader(Write), &r).text;
+        assert!(disk.contains("worker.exe") && disk.contains("only counted"));
+    }
+
     #[test]
     fn times_require_a_unit_and_do_not_capture_percentages() {
         assert_eq!(parse("CPU at 60%"), (Ask::Resource(Cpu), None));
@@ -658,6 +830,21 @@ mod tests {
         assert_eq!(parse("last quarter hour"), (Ask::Recap, Some(900)));
         assert_eq!(parse("CPU 5 minutes"), (Ask::Window, None));
         assert_eq!(parse("GPU 2h"), (Ask::Window, None));
+        assert_eq!(parse("CPU reading"), (Ask::Resource(Cpu), None));
+        assert_eq!(parse("GPU 3D usage"), (Ask::Resource(Gpu), None));
+        assert_eq!(parse("any peak?"), (Ask::Peaks, None));
+        assert_eq!(
+            parse("GPU reading over the last thirty minutes"),
+            (Ask::Resource(Gpu), Some(1800))
+        );
+        for text in [
+            "last ten minutes",
+            "last two hours",
+            "what happened in the last minute?",
+            "disk 3d",
+        ] {
+            assert_eq!(parse(text), (Ask::Window, None));
+        }
     }
     #[test]
     fn questions_are_mapped_to_local_counters() {
@@ -668,7 +855,7 @@ mod tests {
         assert_eq!(parse("GPU memory 1h"), (Ask::Resource(Vram), Some(3600)));
         assert_eq!(
             parse("Who was writing to disk?"),
-            (Ask::Resource(Write), None)
+            (Ask::DiskLeader(Write), None)
         );
         assert_eq!(parse("How much did RAM grow?"), (Ask::Change, None));
         assert_eq!(parse("Energy 15 min"), (Ask::Energy, Some(900)));

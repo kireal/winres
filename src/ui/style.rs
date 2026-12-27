@@ -179,8 +179,18 @@ pub fn fit(p: &Painter, r: Rect, text: &str, f: FontId, c: Color32, align_right:
 }
 
 pub fn click(ui: &Ui, r: Rect, id: impl std::hash::Hash + std::fmt::Debug) -> Response {
-    ui.interact(r, ui.scope_id().with(id), Sense::click())
-        .on_hover_cursor(CursorIcon::PointingHand)
+    let response = ui
+        .interact(r, ui.scope_id().with(id), Sense::click())
+        .on_hover_cursor(CursorIcon::PointingHand);
+    if response.has_focus() {
+        ui.painter().rect_stroke(
+            r.expand(1.0),
+            2.0,
+            Stroke::new(1.5, MINT),
+            StrokeKind::Outside,
+        );
+    }
+    response
 }
 
 pub fn button(ui: &Ui, r: Rect, id: &str, icon: Glyph, active: bool, hint: &str) -> bool {
