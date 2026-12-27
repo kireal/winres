@@ -27,6 +27,25 @@ Byte recognizes short questions with local rules. It reports observed peaks, bus
 
 History starts when WinRes opens. Byte shows the time actually observed in the selected window. Averages, traffic and energy are weighted by elapsed time. Pauses and long gaps do not count. An asterisk indicates incomplete coverage for that reading. Byte uses the most recently observed main GPU and keeps energy readings from different meters separate. Byte keeps measurements and leading process names in memory for up to one hour and discards them on exit. Questions stay on this PC.
 
+## CPU temperature and system power
+
+Press `1` to see CPU load and temperature. With a sensor, the gold graph uses degrees Celsius and the table shows current, minimum, average and peak temperature. A dash means WinRes has no fresh reading. A motherboard, GPU, chipset or unnamed thermal zone cannot stand in for a CPU die sensor.
+
+![Illustrative CPU detail panel showing separate load and temperature graphs](CPU.png)
+
+*Example with simulated readings. The line above the per-core meters identifies the temperature sensor.*
+
+If the temperature is missing, try these steps.
+
+1. Open HWiNFO64 in **Sensors-only** mode, or open its **Sensors** window.
+2. Right-click the HWiNFO icon by the clock. In its main **Settings**, enable **Shared Memory Support** and keep Sensors running. Windows may ask for administrator approval to start HWiNFO. WinRes itself runs as a standard user.
+3. Press `F1` in WinRes and check that **HWiNFO** says **Connected**. Return to CPU and look for the sensor name. WinRes checks for the feed automatically, including after a restart. If sharing expires, re-enable it in HWiNFO.
+4. Press `4` for Power. Check the **System** source. A digital PSU may need a separate monitoring connection. Many desktop power supplies do not report input or output watts to Windows.
+
+HWiNFO can share supported CPU package, Ryzen die, system, platform and PSU readings. A compatible local WMI publisher can also provide CPU readings or supported PSU output. WinRes never launches those programs, installs a driver or changes their settings.
+
+Ask Byte **CPU temperature** for the latest and highest reading, **total power** for the latest watts, **average watts 30m** for the observed average or **energy 30m** for watt-hours. Byte labels incomplete power coverage. A platform reading covers the components exposed by firmware. PSU input includes conversion losses. PSU output measures the power delivered to the PC.
+
 ## Find a process
 
 Use `/` or `Ctrl+F`. Type part of a name or a PID, or combine filters with spaces. All terms must match.
@@ -64,8 +83,6 @@ The footer changes the chart window between 30 seconds, 1 minute, 5 minutes and 
 **Power.** Check the scope next to the watts. **System** requires a supported system meter, PSU reading or discharging battery. Open Power to see the source. PSU output, wall input and battery discharge measure different points. **CPU + GPU** is a subtotal of the CPU package and measured discrete graphics boards. Every discrete board must have a reading for this subtotal. Each GPU reading can cover the board or the graphics chip alone. Check the GPU detail view for the source. Other components and PSU losses can add to the draw. An integrated GPU can share package power and is never added twice. **CPU only** or **GPU only** means only that part was available.
 
 **Process power.** The `~` marks an estimate. WinRes multiplies measured CPU core power by each process’s share of total CPU capacity. When core readings are incomplete, it uses package watts. It apportions discrete GPU board power by process activity. Idle power and unobserved activity can remain unassigned. Combined estimates include whichever components have readings. The process detail panel shows each component separately.
-
-**Optional HWiNFO.** Open HWiNFO’s Sensors window, enable **Shared Memory Support** in its settings and keep Sensors running. WinRes checks for shared data automatically. Its F1 panel shows the connection state. WinRes can read supported discrete NVIDIA and AMD power sensors directly. Other adapters, including Intel, may need an available HWiNFO meter. Available sensors depend on the hardware and HWiNFO edition. WinRes never starts HWiNFO or changes its settings.
 
 **CPU, RAM and graphics.** CPU percentages use total logical processor capacity. The clock estimate combines a reference frequency with Windows processor performance readings. Core meters in the power view refer to physical cores when exposed by the hardware. Cached memory overlaps other memory categories. Process working sets and GPU allocations can include shared pages. GPU load follows the busiest reported engine. The process list accounts for all adapters. A slow hardware sensor can leave watts, clock or temperature blank. Windows GPU load, memory and process counters update independently.
 

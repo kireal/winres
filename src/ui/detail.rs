@@ -599,7 +599,10 @@ impl Dashboard<'_> {
             .unwrap_or_default();
         let rail = self.data.power_reading().0;
         let lines = match kind {
-            Instrument::Cpu => vec![self.trace("CPU load", Metric::Cpu, MINT)],
+            Instrument::Cpu => vec![
+                self.trace("CPU load", Metric::Cpu, MINT),
+                self.trace("CPU temperature", Metric::CpuTemp, GOLD),
+            ],
             Instrument::Gpu => vec![
                 self.trace("GPU load", Metric::Gpu(selected), VIOLET),
                 self.trace("VRAM", Metric::Vram(selected), BLUE),
@@ -636,7 +639,20 @@ impl Dashboard<'_> {
                 0.392
             })
         .round();
-        graph(ui, r.with_max_y(r.top() + plot_h), &lines, mirrored, true);
+        let plot = r.with_max_y(r.top() + plot_h);
+        if kind == Instrument::Cpu {
+            // Percent and degrees have independent scales. Keep the full
+            // width for load until there is a real temperature to inspect.
+            if lines[1].stats().count > 0 {
+                let split = plot.center().x.round();
+                graph(ui, plot.with_max_x(split - 6.), &lines[..1], false, true);
+                graph(ui, plot.with_min_x(split + 6.), &lines[1..], false, true);
+            } else {
+                graph(ui, plot, &lines[..1], false, true);
+            }
+        } else {
+            graph(ui, plot, &lines, mirrored, true);
+        }
         let mut y = r.top() + plot_h + 22.0;
         let painter = ui.painter().clone();
         let p = &painter;
@@ -695,14 +711,32 @@ impl Dashboard<'_> {
             h.physical_cores,
             h.cores.len()
         );
-        left(p, r.left(), y, subtitle, sans(14.0), BRIGHT);
-        let info = format!(
-            "Clock  {}     Temperature  {}",
-            fmt::clock(h.freq_mhz),
-            fmt::temp(self.data.power.cpu_temp_c)
+        let clock = right(p, r.right(), y, fmt::clock(h.freq_mhz), mono(13.), INK);
+        fit(
+            p,
+            rect(r.left(), y - 11., clock.left() - r.left() - 8., 22.),
+            &subtitle,
+            sans(14.),
+            BRIGHT,
+            false,
         );
-        right(p, r.right(), y, info, mono(13.0), INK);
-        let core_r = r.with_min_y(y + 22.0);
+        let power = &self.data.power;
+        let (message, color) = match (power.cpu_temp_c, power.temp_source) {
+            (Some(_), Some(source)) => (format!("Temperature sensor   ·   {source}"), GOLD),
+            (Some(_), None) => ("CPU temperature   ·   Sensor active".into(), GOLD),
+            (None, _) if power.hwinfo_connected => (
+                "HWiNFO is connected. No CPU package or die temperature is being shared.".into(), MUTED),
+            _ => ("No CPU temperature. Open HWiNFO Sensors and enable Shared Memory Support in Settings.".into(), MUTED),
+        };
+        fit(
+            p,
+            rect(r.left(), y + 9., r.width(), 22.),
+            &message,
+            sans(13.),
+            color,
+            false,
+        );
+        let core_r = r.with_min_y(y + 45.0);
         if h.cpu_valid {
             let cols = if h.cores.len() > 8 { 4 } else { 2 };
             let count = h.cores.len().div_ceil(cols).max(1);
@@ -829,14 +863,35 @@ impl Dashboard<'_> {
             Rail::Components => {
                 "CPU + GPU excludes other components. A system meter or a supported PSU sensor is needed for total power."
             }
-            Rail::System => {
-                "System power comes from the listed meter. CPU and GPU readings are shown separately."
-            }
+            Rail::System => match power.total_source {
+                Some("HWiNFO PSU input") => {
+                    "PSU input includes conversion losses. CPU and GPU readings are already part of this total."
+                }
+                Some("HWiNFO PSU output" | "HWiNFO PSU output sum" | "LHM PSU output") => {
+                    "PSU output covers DC power delivered to the PC. Wall power also includes conversion losses."
+                }
+                Some("Windows system rail" | "HWiNFO platform" | "HWiNFO Psys") => {
+                    "The platform meter covers the components reported by firmware. Wall power can differ."
+                }
+                Some("Battery discharge") => {
+                    "Battery discharge measures the power the battery supplies while the PC is unplugged."
+                }
+                _ => {
+                    "System power comes from the listed meter. CPU and GPU readings are shown separately."
+                }
+            },
             _ => {
                 "Only available meters are shown. HWiNFO can share additional readings from supported hardware."
             }
         };
-        left(p, x, r.bottom() - 17.0, note, sans(13.0), MUTED);
+        fit(
+            p,
+            rect(x, r.bottom() - 29., r.width(), 24.),
+            note,
+            sans(13.0),
+            MUTED,
+            false,
+        );
     }
     fn gpu_info(&self, ui: &Ui, r: Rect) {
         let Some(g) = self.data.adapter(self.selected) else {

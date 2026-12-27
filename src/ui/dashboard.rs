@@ -258,24 +258,31 @@ impl Dashboard<'_> {
         let meters = r.with_min_x(split + if compact { 14.0 } else { 21.0 });
         let count = data.cores.len();
         let row_y = mid + 1.0;
-        let label = if meters.width() > 196.0 {
+        // Reserve the temperature slot even before a provider is available.
+        // A narrower CPU panel can abbreviate the core count instead.
+        let temperature = self.data.power.cpu_temp_c;
+        let value = right(
+            p,
+            meters.right(),
+            row_y,
+            temperature.map_or_else(|| "—°C".into(), |v| fmt::temp(Some(v))),
+            mono(13.0),
+            if temperature.is_some() { GOLD } else { MUTED },
+        );
+        let room = value.left() - meters.left() - 8.;
+        let label = if room > 173.0 {
             format!("{} cores  /  {} threads", data.physical_cores, count)
         } else {
             format!("{}C / {}T", data.physical_cores, count)
         };
-        let heading = left(p, meters.left(), row_y, label, sans(13.5), INK);
-        if let Some(temp) = self.data.power.cpu_temp_c
-            && meters.right() - heading.right() > 54.0
-        {
-            right(
-                p,
-                meters.right(),
-                row_y,
-                fmt::temp(Some(temp)),
-                mono(13.0),
-                GOLD,
-            );
-        }
+        fit(
+            p,
+            rect(meters.left(), row_y - 10., room, 20.),
+            &label,
+            sans(13.5),
+            INK,
+            false,
+        );
         let area = meters.with_min_y(graph_top - 4.0);
         if !data.cpu_valid {
             center(

@@ -36,7 +36,9 @@ pub(crate) struct Gpu {
 pub(super) struct Readings {
     pub cpu_watts: Option<f32>,
     pub cpu_temp_c: Option<f32>,
+    pub temp_source: Option<&'static str>,
     pub total: Option<(f32, &'static str)>,
+    pub direct_psu: bool,
     pub gpus: Vec<Gpu>,
 }
 
@@ -150,18 +152,23 @@ impl Section {
 struct Layout {
     sensors: Section,
     readings: Section,
+    utf8: bool,
 }
 
 impl Layout {
     fn new(header: &[u8], now: u64) -> Option<Self> {
         // The live signature is a literal ASCII string, unlike the binary
         // 'DEAD' marker. See the vendor clarification in HWiNFO thread 7618.
-        if header.get(..4)? != b"HWiS" || !matches!(u32_at(header, 4)?, 1 | 2) {
+        let version = u32_at(header, 4)?;
+        if header.get(..4)? != b"HWiS" || !matches!(version, 1 | 2) {
             return None;
         }
         let revision = u32_at(header, 8)?;
         let time = u64::from_le_bytes(header.get(12..20)?.try_into().ok()?);
-        let period_ms = if revision >= 1 {
+        // Polling period was added in 1.1 and is part of the 2.x header,
+        // independent of the minor revision of that version.
+        let has_period = version == 2 || revision >= 1;
+        let period_ms = if has_period {
             u32_at(header, 44)?
         } else {
             2000
@@ -172,20 +179,54 @@ impl Layout {
         }
         // The first fields have been stable since SM2 version 1. Respect
         // offsets and strides, including the appended UTF-8 fields in v2.
-        let sensors = Section::new(header, 20, 264)?;
-        let readings = Section::new(header, 32, 316)?;
+        let utf8 = version == 2;
+        let sensors = Section::new(header, 20, if utf8 { 392 } else { 264 })?;
+        let readings = Section::new(header, 32, if utf8 { 460 } else { 316 })?;
         let first = sensors.offset.min(readings.offset);
-        if (revision >= 1 && first < 48)
+        if (has_period && first < 48)
             || (sensors.end > readings.offset && readings.end > sensors.offset)
         {
             return None;
         }
-        Some(Self { sensors, readings })
+        Some(Self {
+            sensors,
+            readings,
+            utf8,
+        })
     }
 
     fn end(&self) -> usize {
         self.sensors.end.max(self.readings.end)
     }
+}
+
+fn unit(row: &[u8], utf8: bool) -> &[u8] {
+    let cstr = |s: &[u8]| s.iter().position(|&b| b == 0).unwrap_or(s.len());
+    // SM2 v2 appends utfLabelUser[128] and utfUnit[16] to the packed
+    // 316-byte reading. Units are trustworthy here, user aliases are not.
+    if utf8 {
+        let bytes = &row[444..460];
+        let n = cstr(bytes);
+        if n > 0 {
+            return bytes[..n].trim_ascii();
+        }
+    }
+    let bytes = &row[268..284];
+    bytes[..cstr(bytes)].trim_ascii()
+}
+
+fn temperature(value: f32, unit: &[u8]) -> Option<f32> {
+    // Legacy ANSI degree sign, UTF-8 degree sign, or plain C/F.
+    let degrees = unit
+        .strip_prefix(b"\xb0")
+        .or_else(|| unit.strip_prefix("°".as_bytes()))
+        .unwrap_or(unit);
+    let temp = match degrees {
+        b"C" => value,
+        b"F" => (value - 32.) / 1.8,
+        _ => return None,
+    };
+    plausible_temp(temp).then_some(temp)
 }
 
 fn field(bytes: &[u8]) -> Cow<'_, str> {
@@ -202,6 +243,43 @@ fn device<'a>(name: &'a str, prefix: &str) -> Option<(u16, &'a str)> {
         return None;
     }
     Some((number.parse().ok()?, model))
+}
+
+// Ryzen's instantaneous temperature and short-term die average are distinct
+// signals. Never use Tctl alone (it may include an offset), CCD, SoC or VRM.
+// https://www.hwinfo.com/forum/threads/cpu-temp-sensors-explanation.5597/
+fn cpu_sensor(label: &str) -> Option<(u8, &'static str)> {
+    if label.eq_ignore_ascii_case("CPU (Tctl/Tdie)") {
+        Some((3, "HWiNFO Tctl/Tdie"))
+    } else if label.eq_ignore_ascii_case("CPU (Tdie)") {
+        Some((3, "HWiNFO Tdie"))
+    } else if label.eq_ignore_ascii_case("CPU Package") {
+        Some((2, "HWiNFO package"))
+    } else if label.eq_ignore_ascii_case("CPU Die (average)") {
+        Some((1, "HWiNFO die average"))
+    } else {
+        None
+    }
+}
+
+// Only whole-PSU readings. HWiNFO's "(sum)" is the vendor's aggregate
+// output across rails. It is never an input/wall reading. Estimated input
+// and generic "Power (Input)" on component regulators do not qualify.
+// https://www.hwinfo.com/forum/threads/corsair-hx1500i-not-detected.8359/
+fn psu_sensor(label: &str) -> Option<(u8, &'static str)> {
+    if label.eq_ignore_ascii_case("PSU Power In") || label.eq_ignore_ascii_case("PSU Input Power") {
+        Some((4, "HWiNFO PSU input"))
+    } else if label.eq_ignore_ascii_case("PSU Power Out")
+        || label.eq_ignore_ascii_case("PSU Output Power")
+    {
+        Some((3, "HWiNFO PSU output"))
+    } else if label.eq_ignore_ascii_case("PSU Power") {
+        Some((2, "HWiNFO PSU output"))
+    } else if label.eq_ignore_ascii_case("PSU Power (sum)") {
+        Some((1, "HWiNFO PSU output sum"))
+    } else {
+        None
+    }
 }
 
 fn parse(bytes: &[u8], now: u64) -> Option<Readings> {
@@ -224,6 +302,7 @@ fn parse(bytes: &[u8], now: u64) -> Option<Readings> {
         names.push(name);
     }
     let mut packages = BTreeMap::new();
+    let mut temperatures = BTreeMap::<u16, (u8, f32, &'static str)>::new();
     let mut psus = BTreeMap::new();
     let mut result = Readings::default();
     for row in layout.readings.entries(bytes)? {
@@ -235,26 +314,22 @@ fn parse(bytes: &[u8], now: u64) -> Option<Readings> {
         let name = names.get(id)?;
         let label = field(&row[12..140]);
         let label = label.trim();
-        let unit = row[268..284].split(|&b| b == 0).next()?;
+        let unit = unit(row, layout.utf8);
         let value = f64::from_le_bytes(row[284..292].try_into().ok()?) as f32;
         let cpu = device(name, "CPU [#").map(|(i, _)| i);
         let gpu = device(name, "GPU [#").and_then(|(i, _)| gpus.get_mut(&i));
         if kind == 1 {
-            let temp = match unit.last() {
-                Some(b'C') => value,
-                Some(b'F') => (value - 32.0) / 1.8,
-                _ => continue,
-            };
-            if !plausible_temp(temp) {
+            let Some(temp) = temperature(value, unit) else {
                 continue;
-            }
-            if cpu.is_some()
-                && matches!(
-                    label,
-                    "CPU Package" | "CPU (Tctl/Tdie)" | "CPU (Tdie)" | "CPU Die (average)"
-                )
+            };
+            if let Some(cpu) = cpu
+                && let Some((priority, source)) = cpu_sensor(label)
             {
-                result.cpu_temp_c = Some(result.cpu_temp_c.map_or(temp, |old| old.max(temp)));
+                let reading = (priority, temp, source);
+                let current = temperatures.entry(cpu).or_insert(reading);
+                if reading > *current {
+                    *current = reading;
+                }
             } else if let Some(gpu) = gpu
                 && label == "GPU Temperature"
             {
@@ -267,16 +342,20 @@ fn parse(bytes: &[u8], now: u64) -> Option<Readings> {
                         packages.insert(cpu, value);
                     }
                 }
-                "Total System Power" | "Total System Power (PSys)" | "Platform Power" => {
-                    result.total = Some((value, "HWiNFO system"));
-                }
-                // Only explicitly metered full-PSU values qualify. Do not use
-                // estimated input, generic VRM "Power (Input)" or sum rails.
-                "PSU Power In" | "PSU Input Power" => {
-                    psus.insert(id, (value, "HWiNFO PSU input"));
-                }
-                "PSU Power Out" | "PSU Output Power" | "PSU Power" => {
-                    psus.entry(id).or_insert((value, "HWiNFO PSU output"));
+                // HWiNFO 8.24 introduced the Psys spelling on recent APUs.
+                _ if gpu.is_none()
+                    && (label.eq_ignore_ascii_case("Total System Power")
+                        || label.eq_ignore_ascii_case("Total System Power (Psys)")
+                        || label.eq_ignore_ascii_case("Platform Power")) =>
+                {
+                    let source = if label.eq_ignore_ascii_case("Total System Power") {
+                        "HWiNFO system"
+                    } else if label.eq_ignore_ascii_case("Platform Power") {
+                        "HWiNFO platform"
+                    } else {
+                        "HWiNFO Psys"
+                    };
+                    result.total = Some((value, source));
                 }
                 "GPU Total Board Power" | "Total Board Power" => {
                     if let Some(gpu) = gpu {
@@ -295,15 +374,36 @@ fn parse(bytes: &[u8], now: u64) -> Option<Readings> {
                         gpu.power.get_or_insert((value, source));
                     }
                 }
+                _ if cpu.is_none() && gpu.is_none() => {
+                    if let Some((priority, source)) = psu_sensor(label) {
+                        let reading = (priority, value, source);
+                        let current = psus.entry(id).or_insert(reading);
+                        if priority > current.0 {
+                            *current = reading;
+                        }
+                    }
+                }
                 _ => {}
             }
         }
     }
+    // Pick one sensor per physical CPU, then report the hottest socket.
+    if let Some((_, temp, source)) = temperatures
+        .into_values()
+        .max_by(|a, b| a.1.total_cmp(&b.1))
+    {
+        result.cpu_temp_c = Some(temp);
+        result.temp_source = Some(source);
+    }
     if !packages.is_empty() {
         result.cpu_watts = Some(packages.values().sum());
     }
-    if psus.len() == 1 {
-        result.total = psus.into_values().next();
+    if psus.len() == 1
+        && let Some((priority, watts, source)) = psus.into_values().next()
+        && (priority > 1 || result.total.is_none())
+    {
+        result.direct_psu = priority > 1;
+        result.total = Some((watts, source));
     }
     result.gpus = gpus
         .into_values()

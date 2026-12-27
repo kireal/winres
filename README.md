@@ -14,12 +14,14 @@ Open the EXE directly. No installer, administrator access or account is needed. 
 
 ## Try it
 
-- **Inspect a chart.** Click any panel for details, including per-core CPU use, dedicated and shared GPU memory, and per-drive traffic.
+- **Inspect a chart.** Click any panel for details, including per-core CPU use, a separate CPU temperature graph when available, GPU memory and per-drive traffic.
 - **Find a process.** Press `/`, type `cpu>2 ram>1g`, then click a heading to sort. Press `G` to group by name or `W` to compare CPU, GPU and combined power estimates.
 - **Ask Byte.** Press `B` and try “What happened in the last 30 minutes?”, “Who was writing to disk?” or “How hot did the GPU get?” Byte uses local rules and up to an hour of in-memory history, starting when WinRes opens. No model or network service is needed.
 - **Tune the display.** Press `F1` to set the sampling interval, adjust motion or see license notices. `Space` pauses sampling.
 
-Power depends on sensor support. **CPU + GPU** is a component subtotal. A whole-system reading requires a supported meter or discharging battery. Process watts are estimates. [The guide](docs/Guide.md) covers optional HWiNFO support, shortcuts, filters and all launch options.
+**Missing CPU temperature or total power?** Press `1` or `4` to see the sensor source. WinRes can read [optional HWiNFO sensors](docs/Guide.md#cpu-temperature-and-system-power) when Windows lacks a reading. A whole-system reading needs a supported meter or a discharging battery. **CPU + GPU** is a component subtotal. Process watts are estimates.
+
+[User guide](docs/Guide.md) · [Shortcuts](docs/Guide.md#controls) · [Process filters](docs/Guide.md#find-a-process) · [Launch options](docs/Guide.md#launch-options)
 
 ## Build or contribute
 

@@ -75,6 +75,111 @@ fn package_and_psu_are_distinct_in_both_layouts() {
 }
 
 #[test]
+fn instantaneous_ryzen_temperature_precedes_average_and_excludes_unrelated_probes() {
+    let groups = ["CPU [#0]: AMD Ryzen 9 9950X3D: Enhanced", "Motherboard EC"];
+    let mut rows = [
+        (0, "CPU (Tctl/Tdie)", "°C", 57.5),
+        (0, "CPU Die (average)", "°C", 65.),
+        (0, "CPU CCD1 (Tdie)", "°C", 80.),
+        (0, "CPU (Tctl)", "°C", 90.),
+        (0, "SoC Temperature", "°C", 93.),
+        (1, "CPU Package", "°C", 99.),
+    ];
+    for _ in 0..2 {
+        let values = parse(&fixture(2, &groups, &rows), NOW).unwrap();
+        assert_eq!(values.cpu_temp_c, Some(57.5));
+        assert_eq!(values.temp_source, Some("HWiNFO Tctl/Tdie"));
+        rows.reverse();
+    }
+    let average = parse(&fixture(2, &groups, &rows[1..]), NOW).unwrap();
+    assert_eq!(average.cpu_temp_c, Some(65.));
+    assert_eq!(average.temp_source, Some("HWiNFO die average"));
+    assert_eq!(
+        parse(&fixture(2, &groups, &rows[2..]), NOW)
+            .unwrap()
+            .cpu_temp_c,
+        None
+    );
+}
+
+#[test]
+fn sm2_uses_utf8_units_original_names_and_the_advertised_update_period() {
+    let mut data = fixture(2, &["CPU [#0]: Ryzen"], &[(0, "CPU (Tdie)", "C", 122.)]);
+    put_u32(&mut data, 8, 0);
+    put_u32(&mut data, 44, 10_000);
+    let row = u32_at(&data, 32).unwrap() as usize;
+    data[row + 444..row + 447].copy_from_slice("°F".as_bytes());
+    data[row + 316..row + 320].copy_from_slice(b"User");
+    assert_eq!(parse(&data, NOW + 40).unwrap().cpu_temp_c, Some(50.));
+    assert!(parse(&data, NOW + 41).is_none());
+    // A label changed by the user cannot turn an unrelated channel into a die sensor.
+    data[row + 12..row + 15].copy_from_slice(b"GPU");
+    data[row + 316..row + 326].copy_from_slice(b"CPU (Tdie)");
+    assert_eq!(parse(&data, NOW).unwrap().cpu_temp_c, None);
+    for (field, size) in [(24, 391), (36, 459)] {
+        let mut partial = data.clone();
+        put_u32(&mut partial, field, size);
+        assert!(parse(&partial, NOW).is_none());
+    }
+    assert_eq!(temperature(77., b"\xb0F"), Some(25.));
+    assert_eq!(temperature(75., b"mC"), None);
+    assert_eq!(temperature(0., b"C"), None);
+    assert_eq!(temperature(32., b"F"), None);
+    assert_eq!(temperature(-1., b"C"), None);
+}
+
+#[test]
+fn psys_case_and_metered_psu_inputs_are_distinct_from_component_draw() {
+    let groups = ["CPU [#0]: AMD APU", "Corsair HX1500i", "GPU [#0]: Graphics"];
+    for label in ["Total System Power (Psys)", "Total System Power (PSys)"] {
+        let rows = [
+            (0, label, "W", 46.),
+            (0, "CPU Package Power", "W", 24.),
+            (1, "PSU Power In (est)", "W", 99.),
+            (2, "Platform Power", "W", 66.),
+        ];
+        let values = parse(&fixture(2, &groups, &rows), NOW).unwrap();
+        assert_eq!(values.total, Some((46., "HWiNFO Psys")));
+        assert_eq!(values.cpu_watts, Some(24.));
+        assert_eq!(
+            parse(&fixture(2, &groups, &rows[1..]), NOW).unwrap().total,
+            None
+        );
+    }
+
+    let mut rows = [
+        (1, "PSU Power in", "W", 310.),
+        (1, "PSU Power Out", "W", 290.),
+        (1, "PSU Power", "W", 285.),
+        (1, "PSU Power (sum)", "W", 283.),
+        (0, "CPU (Tctl/Tdie)", "°C", 63.),
+    ];
+    let native = PowerSample {
+        total_watts: Some(275.),
+        total_source: Some("Windows system rail"),
+        cpu_temp_c: Some(41.),
+        temp_source: Some("ACPI CPU zone"),
+        ..Default::default()
+    };
+    for _ in 0..2 {
+        let mut sample = native.clone();
+        sample.merge_hwinfo(parse(&fixture(2, &groups, &rows), NOW).unwrap());
+        assert_eq!(sample.total_watts, Some(310.));
+        assert_eq!(sample.total_source, Some("HWiNFO PSU input"));
+        assert_eq!(sample.cpu_temp_c, Some(63.));
+        assert_eq!(sample.temp_source, Some("HWiNFO Tctl/Tdie"));
+        rows.reverse();
+    }
+    let out = parse(&fixture(2, &groups, &rows[1..]), NOW).unwrap();
+    assert_eq!(out.total, Some((290., "HWiNFO PSU output")));
+    let sum = parse(&fixture(2, &groups, &rows[3..]), NOW).unwrap();
+    assert_eq!(sum.total, Some((283., "HWiNFO PSU output sum")));
+    let mut sample = native;
+    sample.merge_hwinfo(sum);
+    assert_eq!(sample.total_watts, Some(275.));
+}
+
+#[test]
 fn rejects_partial_rails_unknown_values_and_ambiguous_psus() {
     let data = fixture(
         2,

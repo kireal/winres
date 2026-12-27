@@ -48,6 +48,7 @@ fn scale_max(traces: &[Trace]) -> f32 {
             .find(|v| *v >= high * 1.05)
             .unwrap_or(100.0),
         Metric::Memory | Metric::Vram(_) | Metric::Commit => 100.0,
+        Metric::CpuTemp => (high / 10.).ceil().max(10.) * 10.,
         Metric::CpuPower | Metric::GpuPower | Metric::Power(_) => {
             ((high * 1.10 / 10.0).ceil() * 10.0).max(10.0)
         }
@@ -629,6 +630,7 @@ pub fn graph(ui: &Ui, r: Rect, traces: &[Trace], mirrored: bool, axis: bool) {
             Metric::Cpu | Metric::Gpu(_) | Metric::Memory | Metric::Vram(_) | Metric::Commit => {
                 format!("0–{top:.0}%")
             }
+            Metric::CpuTemp => format!("0–{top:.0}°C"),
             Metric::Power(_) | Metric::CpuPower | Metric::GpuPower => format!("0–{top:.0} W"),
             _ => {
                 let (n, u) = format::rate_parts(top as u64);

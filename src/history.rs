@@ -18,6 +18,7 @@ const MAX_RECORDS: usize = MAX_SECONDS as usize * 2 + 3;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Metric {
     Cpu,
+    CpuTemp,
     Memory,
     Commit,
     Gpu(AdapterId),
@@ -40,6 +41,9 @@ struct Adapter {
 struct Record {
     at: Instant,
     cpu: Option<f32>,
+    cpu_temp: Option<f32>,
+    temp_source: Option<&'static str>,
+    system_source: Option<&'static str>,
     memory: Option<f32>,
     commit: Option<f32>,
     gpus: Vec<Adapter>,
@@ -65,6 +69,9 @@ impl Record {
         Self {
             at,
             cpu: h.cpu_valid.then_some(h.cpu_pct),
+            cpu_temp: data.power.cpu_temp_c,
+            temp_source: data.power.temp_source,
+            system_source: data.power.total_source,
             network_valid: h.network.valid,
             disk_valid: h.disk.valid,
             memory: percent(m.used, m.total),
@@ -92,6 +99,7 @@ impl Record {
     fn value(&self, metric: Metric) -> Option<f32> {
         match metric {
             Metric::Cpu => self.cpu,
+            Metric::CpuTemp => self.cpu_temp,
             Metric::Memory => self.memory,
             Metric::Commit => self.commit,
             Metric::Gpu(id) => self.gpus.iter().find(|g| g.id == id)?.load,
@@ -241,6 +249,24 @@ impl History {
         let window = window.clamp(5, MAX_SECONDS) as f32;
         let start = self.records.partition_point(|r| age(r) > window);
         let draw_start = self.draw_start(end, window);
+        // A CPU zone and a die sensor can disagree even at the same instant.
+        // Likewise, PSU input and output measure different points. Keep the
+        // most recent source in view through brief gaps without blending them.
+        let source = |r: &Record| match metric {
+            Metric::CpuTemp => r.temp_source,
+            Metric::Power(Rail::System) => r.system_source,
+            _ => None,
+        };
+        let selected = match metric {
+            Metric::CpuTemp | Metric::Power(Rail::System) => self
+                .records
+                .range(start..)
+                .rev()
+                .find(|r| r.value(metric).is_some())
+                .and_then(source),
+            _ => None,
+        };
+        let reading = |r: &Record| r.value(metric).filter(|_| source(r) == selected);
         let leading_step = draw_start
             .checked_sub(1)
             .map(|i| self.records[i].at)
@@ -270,14 +296,14 @@ impl History {
             ..Default::default()
         };
         for record in self.records.range(draw_start..start) {
-            result.points.push((age(record), record.value(metric)));
+            result.points.push((age(record), reading(record)));
         }
         // Deltas describe the interval ending at a sample. Weight by elapsed
         // time (clipped to the visible range), excluding gaps such as sleep.
         let mut previous = start.checked_sub(1).map(|i| age(&self.records[i]));
         for record in self.records.range(start..) {
             let seconds = age(record);
-            let value = record.value(metric);
+            let value = reading(record);
             let weight = previous
                 .filter(|last| last - seconds <= MAX_INTERVAL)
                 .map_or(0.0, |last| (last.min(window) - seconds).max(0.0));
@@ -295,6 +321,35 @@ impl History {
 mod tests {
     use super::*;
     use std::time::Duration;
+    #[test]
+    fn temperature_and_system_charts_preserve_gaps_and_separate_sources() {
+        let mut data = Sample::default();
+        let mut history = History::default();
+        let start = Instant::now();
+        for (i, (cpu, temp, system, watts)) in [
+            (Some("Zone"), Some(41.), Some("PSU output"), Some(101.)),
+            (Some("Die"), Some(60.), Some("PSU input"), Some(200.)),
+            (Some("Die"), Some(65.), Some("PSU input"), Some(220.)),
+            (None, None, None, None),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            data.power.temp_source = cpu;
+            data.power.cpu_temp_c = temp;
+            data.power.total_source = system;
+            data.power.total_watts = watts;
+            history.push(start + Duration::from_secs(i as u64), &data);
+        }
+        for (metric, avg) in [(Metric::CpuTemp, 62.5), (Metric::Power(Rail::System), 210.)] {
+            let series = history.series(metric, 60);
+            assert_eq!(series.stats.count, 2);
+            assert_eq!(series.stats.avg, avg);
+            assert_eq!(series.points[0].1, None);
+            assert_eq!(series.points[3].1, None);
+        }
+    }
+
     #[test]
     fn history_respects_time_spans_and_missing_values() {
         let mut data = Sample::default();

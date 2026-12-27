@@ -5,7 +5,7 @@ use super::{
     Sample,
     gpu::{Coverage, GpuAdapter, GpuSample, GpuSampler, Source},
     host::HostSampler,
-    power::{PowerSample, PowerSampler},
+    power::{PowerSample, PowerSampler, wmi},
 };
 use std::{
     sync::mpsc::{self, Receiver, SyncSender},
@@ -18,7 +18,35 @@ pub(super) struct Sampler {
     gpu: Probe<(), GpuSample>,
     drivers: Option<Probe<Vec<Coverage>, Vec<GpuAdapter>>>,
     power: Probe<(), PowerSample>,
+    wmi: Probe<(), wmi::Readings>,
+    temperature_meter: MeterChoice,
+    system_meter: MeterChoice,
     first: bool,
+}
+
+/// Accept the first source immediately. Require a second observation to
+/// switch sources, for example from a die sensor to a firmware zone. A
+/// missed reading always leaves a gap, never a replay of the last value.
+#[derive(Default)]
+struct MeterChoice {
+    current: Option<&'static str>,
+    candidate: Option<&'static str>,
+}
+
+impl MeterChoice {
+    fn confirm(&mut self, source: &mut Option<&'static str>, value: &mut Option<f32>) {
+        if source.is_none() || value.is_none() {
+            self.candidate = None;
+            return;
+        }
+        if self.current.is_none() || self.current == *source || self.candidate == *source {
+            self.current = *source;
+            self.candidate = None;
+        } else {
+            self.candidate = source.take();
+            *value = None;
+        }
+    }
 }
 
 impl Sampler {
@@ -34,6 +62,11 @@ impl Sampler {
             power: Probe::spawn("WinRes power", PowerSampler::new, |power, ()| {
                 power.sample()
             }),
+            wmi: Probe::spawn("WinRes WMI sensors", wmi::Sampler::new, |wmi, ()| {
+                wmi.sample()
+            }),
+            temperature_meter: MeterChoice::default(),
+            system_meter: MeterChoice::default(),
             first: true,
         }
     }
@@ -77,6 +110,7 @@ impl Sampler {
         self.first = false;
         self.gpu.request((), deadline);
         self.power.request((), deadline);
+        self.wmi.request((), deadline);
         let host = self.host.sample();
         let mut gpu = self.gpu.receive(deadline).unwrap_or_default();
         self.read_drivers(gpu_sensors, &mut gpu, deadline);
@@ -86,6 +120,15 @@ impl Sampler {
             power: self.power.receive(deadline).unwrap_or_default(),
             collection_ms: 0.0,
         };
+        if let Some(fallback) = self.wmi.receive(deadline) {
+            sample.power.merge_wmi(fallback);
+        }
+        self.temperature_meter
+            .confirm(&mut sample.power.temp_source, &mut sample.power.cpu_temp_c);
+        self.system_meter.confirm(
+            &mut sample.power.total_source,
+            &mut sample.power.total_watts,
+        );
         sample.merge_sensors();
         sample.collection_ms = start.elapsed().as_secs_f32() * 1000.0;
         sample
@@ -100,6 +143,7 @@ impl Drop for Sampler {
             p.requests.take();
         }
         self.power.requests.take();
+        self.wmi.requests.take();
     }
 }
 
@@ -208,6 +252,22 @@ mod tests {
     use std::rc::Rc;
 
     const GUARD: Duration = Duration::from_secs(5);
+
+    #[test]
+    fn single_provider_miss_cannot_replace_the_active_meter() {
+        let mut choice = MeterChoice::default();
+        let mut read = |mut source: Option<&'static str>, mut value| {
+            choice.confirm(&mut source, &mut value);
+            (source, value)
+        };
+        assert_eq!(read(Some("die"), Some(52.)), (Some("die"), Some(52.)));
+        assert_eq!(read(Some("zone"), Some(37.)), (None, None));
+        assert_eq!(read(Some("die"), Some(54.)), (Some("die"), Some(54.)));
+        assert_eq!(read(Some("zone"), Some(37.)), (None, None));
+        assert_eq!(read(None, None), (None, None));
+        assert_eq!(read(Some("zone"), Some(39.)), (None, None));
+        assert_eq!(read(Some("zone"), Some(40.)), (Some("zone"), Some(40.)));
+    }
 
     #[test]
     fn blocked_gpu_driver_does_not_replace_fresh_counter_data() {

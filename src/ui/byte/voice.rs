@@ -14,6 +14,7 @@ pub(super) enum Ask {
     Resource(Topic),
     Change,
     Energy,
+    PowerDraw { average: bool },
     Network,
     Disk,
     Apps,
@@ -132,6 +133,18 @@ pub(super) fn parse(input: &str) -> (Ask, Option<u64>) {
         })
     } else if has(&["vram"]) || has(&["gpu", "graphics", "video"]) && has(&["memory", "ram"]) {
         Ask::Resource(Vram)
+    } else if has(&["power", "watts", "watt", "draw", "psu"])
+        && !has(&["energy", "wh", "hours", "hourly"])
+        && !cpu
+        && !gpu
+    {
+        if has(&["peak", "highest", "maximum", "max"]) {
+            Ask::Resource(Power)
+        } else {
+            Ask::PowerDraw {
+                average: span.is_some() || has(&["average", "avg", "mean"]),
+            }
+        }
     } else if has(&[
         "power",
         "electricity",
@@ -641,6 +654,19 @@ fn leaders(r: &Report) -> Speech {
 }
 
 fn temperatures(r: &Report, chip: Option<Topic>) -> Speech {
+    if let Some((name, latest, peak)) = match chip {
+        Some(Cpu) => Some(("CPU", r.cpu_latest_c, r.cpu_peak_c)),
+        Some(Gpu) => Some(("Main GPU", r.gpu_latest_c, r.gpu_peak_c)),
+        _ => None,
+    } && let (Some(current), Some(high)) = (latest, peak)
+    {
+        return say(
+            0,
+            format!(
+                "{name} temperature was {current:.0}°C at the latest reading and peaked at {high:.0}°C in this window."
+            ),
+        );
+    }
     let cpu = r.cpu_peak_c.filter(|_| chip != Some(Gpu));
     let gpu = r.gpu_peak_c.filter(|_| chip != Some(Cpu));
     match (cpu, gpu) {
@@ -665,6 +691,45 @@ fn temperatures(r: &Report, chip: Option<Topic>) -> Speech {
             "I have no matching temperature readings. HWiNFO sensor sharing can help on supported hardware.",
         ),
     }
+}
+
+fn power_draw(r: &Report, average: bool) -> Speech {
+    use crate::telemetry::Rail;
+    let seconds = r.duration(Power);
+    let reading = if average {
+        r.energy
+            .filter(|_| seconds > 0.)
+            .map(|(rail, wh)| (rail, wh * 3600. / seconds, r.energy_source))
+    } else {
+        r.latest_power
+    };
+    let Some((rail, watts, source)) = reading else {
+        return say(
+            0,
+            "No matching power reading. Open Power to see which meters are available.",
+        );
+    };
+    let label = if rail == Rail::System {
+        source.unwrap_or("System")
+    } else {
+        rail.label()
+    };
+    let reading = if average {
+        format!("{label} averaged {watts:.1} W over {}.", elapsed(seconds))
+    } else {
+        format!("Latest reading for {label} was {watts:.1} W.")
+    };
+    let note = if rail != Rail::System {
+        " I have no whole-PC meter for that reading."
+    } else if label.contains("PSU output") {
+        " That’s DC output. Wall power includes PSU losses."
+    } else if label.contains("Psys") || label.contains("platform") || label.contains("system rail")
+    {
+        " Platform power can differ from wall power."
+    } else {
+        ""
+    };
+    say(0, format!("{reading}{note}"))
 }
 
 fn disk_leader(r: &Report, topic: Topic) -> Speech {
@@ -723,6 +788,7 @@ pub(super) fn answer(ask: Ask, r: &Report) -> Speech {
     match ask {
         Ask::Load => load(r),
         Ask::Recap => recap(r),
+        Ask::PowerDraw { average } => power_draw(r, average),
         Ask::Resource(topic) => {
             if let Some(f) = r.peak(topic) {
                 return highlight(f);
@@ -777,6 +843,36 @@ pub(super) fn answer(ask: Ask, r: &Report) -> Speech {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn power_and_temperature_answers_distinguish_live_window_and_scope() {
+        use crate::telemetry::Sample;
+        let mut s = Sample::default();
+        let mut journal = Journal::default();
+        let start = Instant::now();
+        for (i, temp, watts) in [(0, 47., 150.), (1, 69., 220.), (2, 55., 180.)] {
+            s.power.cpu_temp_c = Some(temp);
+            s.power.total_source = Some("LHM PSU output");
+            s.power.total_watts = Some(watts);
+            journal.push(start + Duration::from_secs(i), &s, i > 0);
+        }
+        let r = journal.report(900);
+        let ask = |q| answer(parse(q).0, &r).text;
+        let temperature = ask("CPU temperature");
+        assert!(temperature.contains("55°C") && temperature.contains("69°C"));
+        assert!(ask("total power").contains("180.0 W"));
+        assert!(ask("average watts 15m").contains("200.0 W"));
+        assert!(ask("PSU power").contains("DC output"));
+        assert!(ask("energy 15m").contains("Wh"));
+        s.power.total_watts = None;
+        s.power.total_source = None;
+        s.power.cpu_watts = Some(42.);
+        journal.push(start + Duration::from_secs(3), &s, true);
+        let r = journal.report(900);
+        let latest = answer(parse("whole PC power").0, &r).text;
+        assert!(latest.contains("CPU only") && latest.contains("no whole-PC meter"));
+        assert!(answer(parse("power 15m").0, &r).text.contains("200.0 W"));
+    }
+
     #[test]
     fn recap_uses_a_sustained_run_and_separates_leaders_peaks_and_spikes() {
         use crate::telemetry::{Sample, host::ProcessSample};

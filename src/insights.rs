@@ -166,6 +166,10 @@ pub struct Report {
     pub write_leader: Option<DiskLeader>,
     pub cpu_peak_c: Option<f32>,
     pub gpu_peak_c: Option<f32>,
+    pub cpu_latest_c: Option<f32>,
+    pub gpu_latest_c: Option<f32>,
+    pub latest_power: Option<(Rail, f64, Option<&'static str>)>,
+    pub energy_source: Option<&'static str>,
     pub covered: f64,
     pub cpu: Option<f64>,
     pub gpu: Option<f64>,
@@ -471,7 +475,14 @@ impl Journal {
         };
         let selected = self.records.back().unwrap();
         let window = Duration::from_secs(seconds.min(3600));
-        let mut report = Report::default();
+        let mut report = Report {
+            cpu_latest_c: selected.cpu_c,
+            gpu_latest_c: selected.gpu_c,
+            latest_power: selected
+                .value(Power)
+                .map(|w| (selected.meter.rail, w, selected.meter.host)),
+            ..Default::default()
+        };
         let age = |r: &Observation| end.saturating_duration_since(r.at);
         let start = self
             .records
@@ -495,6 +506,7 @@ impl Journal {
             })
         };
         let (gpu, meter) = sources(intervals());
+        report.energy_source = meter.and_then(|m| m.host);
         let mut accum: [Track; 9] = std::array::from_fn(|_| Track::default());
         let mut cpu_minutes = Minutes::default();
         let mut gpu_minutes = Minutes::default();

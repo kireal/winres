@@ -1,4 +1,4 @@
-WinRes 0.1.0 third-party notices
+WinRes 0.1.1 third-party notices
 Windows target x86_64-pc-windows-msvc
 
 APPLICATION FONTS
