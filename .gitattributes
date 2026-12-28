@@ -3,4 +3,10 @@
 *.ttf binary
 *.ico binary
 *.exe binary
+# These are embedded byte for byte in the fixed remote command.
+*.awk text eol=lf
+*.sh text eol=lf
+*.ps1 text eol=lf
+assets/swarm.b64 -text
+assets/swarm.sha256 -text
 THIRD-PARTY.txt text eol=lf linguist-generated=true

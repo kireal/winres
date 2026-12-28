@@ -7,7 +7,7 @@ use windows_sys::Win32::System::Performance::{
     PDH_CSTATUS_NEW_DATA, PDH_CSTATUS_VALID_DATA, PDH_FMT_COUNTERVALUE,
     PDH_FMT_COUNTERVALUE_ITEM_W as Item, PDH_FMT_DOUBLE, PDH_HCOUNTER, PDH_HQUERY, PDH_MORE_DATA,
     PdhAddEnglishCounterW, PdhCloseQuery, PdhCollectQueryData, PdhGetFormattedCounterArrayW,
-    PdhGetFormattedCounterValue, PdhOpenQueryW,
+    PdhOpenQueryW,
 };
 
 // pdh.h defines this modifier outside PDH_FMT. Preserve e.g. frequencies >100%.
@@ -53,14 +53,6 @@ impl Query {
     pub fn collect(&mut self) -> bool {
         // SAFETY: The query is owned and accessed only on this thread.
         unsafe { PdhCollectQueryData(self.handle) == 0 }
-    }
-
-    pub fn value(&self, counter: Counter) -> Option<f64> {
-        let handle = *self.counters.get(counter.0)?;
-        let mut data = PDH_FMT_COUNTERVALUE::default();
-        // SAFETY: The query keeps the counter live and data has the requested layout.
-        let status = unsafe { PdhGetFormattedCounterValue(handle, FORMAT, null_mut(), &mut data) };
-        if status == 0 { number(&data) } else { None }
     }
 
     /// Calls `visit` once per valid instance, returning whether any were read.
@@ -127,7 +119,7 @@ fn number(data: &PDH_FMT_COUNTERVALUE) -> Option<f64> {
     if !matches!(data.CStatus, PDH_CSTATUS_VALID_DATA | PDH_CSTATUS_NEW_DATA) {
         return None;
     }
-    // SAFETY: Both readers request PDH_FMT_DOUBLE and validated CStatus.
+    // SAFETY: The array reader requested PDH_FMT_DOUBLE and we validated CStatus.
     let value = unsafe { data.Anonymous.doubleValue };
     value.is_finite().then_some(value)
 }

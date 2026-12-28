@@ -1,6 +1,7 @@
 //! Windows host counters. All sizes are bytes and all *_bps rates are bytes/s.
 //! Create and use the sampler on the same background thread as its PDH query.
 
+mod application;
 mod capacity;
 mod hardware;
 mod network;
@@ -22,6 +23,9 @@ pub struct HostSample {
     pub physical_cores: u32,
     /// Estimated active frequency. Zero when performance data is unavailable.
     pub freq_mhz: u32,
+    /// Estimated active clock per logical processor. An empty vector means
+    /// the processor IDs could not be matched. A zero is an idle/missing row.
+    pub core_clocks: Vec<u32>,
     pub uptime_secs: u64,
     pub memory: MemorySample,
     pub network: NetworkSample,
@@ -93,6 +97,8 @@ pub struct DriveSample {
 pub struct ProcessSample {
     pub pid: u32,
     pub parent_pid: u32,
+    /// Label for grouping. A PID and its original image name remain available.
+    pub application: Option<std::sync::Arc<str>>,
     pub name: String,
     /// CPU and I/O deltas belong to the same process instance. New or
     /// recycled PIDs have instantaneous memory information but no rate yet.
@@ -135,6 +141,7 @@ impl HostSampler {
         self.hardware.sample_into(&mut host);
         host.network = self.network.sample();
         (host.processes, host.processes_valid) = self.processes.sample(host.cores.len());
+        application::assign(&mut host.processes);
         host
     }
 }

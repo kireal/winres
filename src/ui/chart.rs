@@ -1,5 +1,6 @@
 //! Real samples connected with shape-preserving cubics. A missed observation
 //! interrupts measurements and hit testing, but leaves the drawn line intact.
+pub(super) mod marker;
 use super::{format, glyph::Glyph, style::*};
 use crate::history::{History, MAX_INTERVAL, Metric, Series, Stats};
 use eframe::egui::{
@@ -15,6 +16,7 @@ pub struct Trace {
     pub color: Color32,
     pub data: Arc<Series>,
     tween: f32,
+    scope: marker::Scope,
 }
 impl Trace {
     pub fn new(
@@ -30,8 +32,13 @@ impl Trace {
             metric,
             color,
             data: h.series(metric, seconds),
+            scope: marker::Scope::Local,
             tween,
         }
+    }
+    pub(super) fn scope(mut self, scope: marker::Scope) -> Self {
+        self.scope = scope;
+        self
     }
     pub fn stats(&self) -> Stats {
         self.data.stats
@@ -626,7 +633,7 @@ fn axis_start(seconds: u64, width: f32) -> String {
     }
 }
 
-fn hover_age(age: f32) -> String {
+pub(super) fn hover_age(age: f32) -> String {
     let tenths = (age * 10.0).round() as u64;
     let seconds = tenths / 10;
     if age < 0.1 {
@@ -701,7 +708,7 @@ pub(super) fn inspect_pointer(ui: &Ui, area: Rect) -> Option<Pos2> {
 
 // Geometry depends only on the chart and its series count. The cursor, selected
 // sample, units and age must never resize the card or flip it across the plot.
-fn readout_rect(screen: Rect, plot: Rect, rows: usize) -> Rect {
+pub(super) fn readout_rect(screen: Rect, plot: Rect, rows: usize) -> Rect {
     let safe = screen.shrink(6.);
     let size = vec2(230., 36. + rows as f32 * 22.).min(safe.size().max(Vec2::ZERO));
     let gap = 9.;
@@ -721,6 +728,9 @@ pub fn graph(ui: &Ui, plot: Rect, traces: &[Trace], mirrored: bool, axis: bool) 
     let Some(selected) = draw_graph(ui, plot, traces, mirrored, axis) else {
         return;
     };
+    if marker::current(ui.ctx()).is_some() {
+        return;
+    }
     let card = readout_rect(ui.ctx().content_rect(), plot, traces.len());
     // Paint only. No floating window to steal input or request a sizing pass.
     // Dashboard cards stay behind a detail dialog even on its opening frame.
@@ -816,6 +826,7 @@ pub(super) fn draw_graph(
     };
     let cursor = inspect_pointer(ui, g);
     let mut plots = Vec::new();
+    let mut peak: Option<(&Trace, Plot)> = None;
     for (i, t) in traces.iter().enumerate() {
         let plot = draw_trace(
             ui,
@@ -826,6 +837,11 @@ pub(super) fn draw_graph(
             mirrored && i == 1,
             mirrored || i == 0,
         );
+        if let Some(spike) = t.data.spike
+            && peak.is_none_or(|(prior, _)| spike.value > prior.stats().max)
+        {
+            peak = Some((t, plot));
+        }
         if cursor.is_some() {
             plots.push(plot);
         }
@@ -841,6 +857,7 @@ pub(super) fn draw_graph(
         );
         return None;
     }
+    let mut reserved = Rect::NOTHING;
     {
         let label = match traces[0].metric {
             Metric::Cpu | Metric::Gpu(_) | Metric::Memory | Metric::Vram(_) | Metric::Commit => {
@@ -871,25 +888,32 @@ pub(super) fn draw_graph(
             let galley = p.layout_no_wrap(max.to_owned(), font, MUTED);
             let rect = Rect::from_min_size(g.min + vec2(2., 1.), galley.size() + vec2(6., 2.));
             if rect.right() <= g.right() {
+                reserved = rect.expand(1.);
                 p.rect_filled(rect, 1., Color32::from_rgba_unmultiplied(9, 14, 26, 207));
                 p.galley(rect.min + vec2(3., 1.), galley, MUTED);
             }
         }
     }
+    let marker_hit = peak.and_then(|(t, plot)| marker::show(ui, &p, g, reserved, cursor, t, plot));
     let cursor = cursor?;
-    let hit = plots
-        .iter()
-        .zip(traces)
-        .filter_map(|(plot, t)| {
-            let (i, pt) = plot.hit(t, cursor)?;
-            Some((i, t.data.points[i].0, pt))
-        })
-        .min_by(|a, b| a.2.distance_sq(cursor).total_cmp(&b.2.distance_sq(cursor)));
+    let hit = marker_hit.or_else(|| {
+        plots
+            .iter()
+            .zip(traces)
+            .filter_map(|(plot, t)| {
+                let (i, pt) = plot.hit(t, cursor)?;
+                Some((i, t.data.points[i].0, pt))
+            })
+            .min_by(|a, b| a.2.distance_sq(cursor).total_cmp(&b.2.distance_sq(cursor)))
+    });
     let Some((index, age, pt)) = hit else {
         let age = age_at(g, cursor.x, Timeline::new(&traces[0]).seconds);
         return Some(Inspection::Gap { age });
     };
     let selected = Inspection::Sample { index, age };
+    if marker_hit.is_some() {
+        return Some(selected);
+    }
     vline(&p, pt.x, g.top(), g.height(), INK);
     for (plot, t) in plots.iter().zip(traces) {
         if let Some(v) = selected.value(t) {
@@ -921,6 +945,7 @@ mod tests {
             metric,
             color: MINT,
             tween,
+            scope: marker::Scope::Local,
             data: Arc::new(Series {
                 points,
                 seconds,

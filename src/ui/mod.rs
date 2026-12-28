@@ -1,3 +1,4 @@
+mod agents;
 mod byte;
 mod chart;
 mod containers;
@@ -6,11 +7,16 @@ mod detail;
 mod format;
 mod glyph;
 mod preferences;
+mod report;
 use preferences::Preferences;
+mod settings;
 mod style;
+mod swarm;
 mod table;
+mod tabs;
 #[cfg(test)]
 mod tests;
+mod web;
 
 use crate::{
     Launch,
@@ -31,7 +37,7 @@ use table::Table;
 
 const LOGO: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/mascot.rgba"));
 const SKYLINE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/skyline.rgba"));
-const CADENCES: [u64; 4] = [500, 1000, 2000, 5000];
+pub(crate) const CADENCES: [u64; 4] = [500, 1000, 2000, 5000];
 const WINDOWS: [u64; 6] = [30, 60, 300, 900, 1800, crate::history::MAX_SECONDS];
 const RANGE_WIDTH: f32 = WINDOWS.len() as f32 * 45.;
 
@@ -45,6 +51,12 @@ pub fn window_icon() -> IconData {
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum Dialog {
+    Swarm,
+    Report,
+    Agents,
+    Recording,
+    Viewer,
+    Machine(usize),
     Instrument(Instrument),
     Process(Identity),
     Settings,
@@ -52,13 +64,39 @@ enum Dialog {
     Guide,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+enum Pane {
+    #[default]
+    Processes,
+    Containers,
+    Swarm,
+}
+
+struct Capture {
+    deadline: Instant,
+    // The screenshot callback owns the destination once submitted. Keep
+    // export mode active through its last frame to suppress desktop input.
+    destination: Option<PathBuf>,
+}
+
+fn saves_view_preferences(view: &str) -> bool {
+    !matches!(view, "byte" | "patterns" | "dashboard" | "groups")
+}
+
 pub struct App {
     monitor: Monitor,
+    recorder: crate::archive::Recorder,
+    viewer: web::Viewer,
+    control: Option<crate::control::Control>,
+    confirm_clear: bool,
+    monitoring_save: preferences::MonitoringSave,
     sample: Sample,
     last_read: Option<Instant>,
     waiting_since: Option<Instant>,
     preferences: Option<Preferences>,
+    motion_override: Option<bool>,
     motion: bool,
+    reactions_override: Option<bool>,
     byte_reactions: bool,
     transition: f32,
     prior_cores: Vec<f32>,
@@ -71,6 +109,9 @@ pub struct App {
     selected_adapter: Option<AdapterId>,
     icons: IconCache,
     table: Table,
+    swarm: swarm::View,
+    report: report::State,
+    agents: Option<agents::Board>,
     containers: containers::View,
     container_feed: crate::containers::Monitor,
     wsl_running: bool,
@@ -78,7 +119,7 @@ pub struct App {
     dialog: Option<Dialog>,
     logo: TextureHandle,
     panorama: TextureHandle,
-    capture: Option<(PathBuf, Instant)>,
+    capture: Option<Capture>,
 }
 
 impl App {
@@ -89,7 +130,7 @@ impl App {
     fn initialize(
         ctx: &egui::Context,
         options: Launch,
-        start: impl FnOnce(egui::Context, Schedule) -> std::io::Result<Monitor>,
+        start: impl FnOnce(egui::Context, Schedule, crate::archive::Sink) -> std::io::Result<Monitor>,
     ) -> std::io::Result<Self> {
         configure(ctx);
         ctx.options_mut(|o| o.zoom_with_keyboard = false);
@@ -101,7 +142,7 @@ impl App {
             )
         };
         let preferences = options.snapshot.is_none().then(Preferences::load);
-        let prefs = preferences.unwrap_or_default();
+        let prefs = preferences.clone().unwrap_or_default();
         let schedule = Schedule {
             paused: false,
             millis: prefs.millis,
@@ -112,13 +153,22 @@ impl App {
         }
         let mut table = Table::default();
         table.expanded = options.view == "processes";
-        table.containers = options.view == "containers";
+        table.pane = match options.view.as_str() {
+            "containers" => Pane::Containers,
+            "swarm" | "swarm-settings" | "swarm-overview" => Pane::Swarm,
+            _ => Pane::Processes,
+        };
         table.sort = prefs.sort;
-        table.grouped = prefs.grouped;
+        table.grouped = options.view == "groups" || prefs.grouped;
         let dialog = match options.view.as_str() {
             "settings" => Some(Dialog::Settings),
+            "swarm-settings" => Some(Dialog::Swarm),
             "licenses" => Some(Dialog::Licenses),
-            "byte" if options.size[0] < 1300.0 => Some(Dialog::Guide),
+            "history" => Some(Dialog::Recording),
+            "report" => Some(Dialog::Report),
+            "agents" => Some(Dialog::Agents),
+            "viewer" => Some(Dialog::Viewer),
+            "byte" | "patterns" if options.size[0] < 1300.0 => Some(Dialog::Guide),
             name => Instrument::ALL
                 .iter()
                 .find(|i| {
@@ -132,19 +182,49 @@ impl App {
                 .copied()
                 .map(Dialog::Instrument),
         };
+        let mut byte = byte::Byte::new(
+            ctx,
+            matches!(options.view.as_str(), "byte" | "patterns")
+                || (!matches!(options.view.as_str(), "dashboard" | "groups") && prefs.byte),
+            prefs.lookback,
+        );
+        if options.view == "patterns" {
+            byte.open_patterns();
+        }
+        let recorder = crate::archive::Recorder::new(options.snapshot.is_none(), prefs.recording);
+        let control = options
+            .snapshot
+            .is_none()
+            .then(|| crate::control::Control::start(ctx).ok())
+            .flatten();
         Ok(Self {
-            monitor: start(ctx.clone(), schedule)?,
+            monitor: start(ctx.clone(), schedule, recorder.sink.clone())?,
+            viewer: web::Viewer::new(&prefs, control.is_some()),
+            control,
+            confirm_clear: false,
+            monitoring_save: Default::default(),
             sample: Sample::default(),
             history: History::default(),
             last_read: None,
             waiting_since: Some(Instant::now()),
             preferences: preferences.filter(|_| {
-                !options.counters_only
-                    && !options.still
-                    && !matches!(options.view.as_str(), "byte" | "dashboard")
+                !options.counters_only && !options.still && saves_view_preferences(&options.view)
             }),
-            motion: prefs.motion && !options.still,
-            byte_reactions: prefs.byte_reactions && !options.still,
+            motion_override: if options.still {
+                Some(false)
+            } else {
+                prefs.motion
+            },
+            motion: !options.still && prefs.motion.unwrap_or_else(preferences::system_motion),
+            reactions_override: if options.still {
+                Some(false)
+            } else {
+                prefs.byte_reactions
+            },
+            byte_reactions: !options.still
+                && prefs
+                    .byte_reactions
+                    .unwrap_or_else(preferences::system_motion),
             transition: 1.0,
             prior_cores: Vec::new(),
             private: options.private && options.snapshot.is_some(),
@@ -155,20 +235,30 @@ impl App {
             selected_adapter: None,
             icons: IconCache::new(ctx),
             table,
+            report: report::State::default(),
+            agents: None,
+            swarm: {
+                let mut view = swarm::View::new(options.snapshot.is_none());
+                view.sink = recorder.sink.clone();
+                view.background = prefs.background_swarm;
+                view.local_containers = prefs.local_containers;
+                if options.view == "swarm-overview" {
+                    view.enter_combined(Pane::Processes);
+                }
+                view
+            },
             containers: containers::View::default(),
             container_feed: crate::containers::Monitor::default(),
             wsl_running: false,
-            byte: byte::Byte::new(
-                ctx,
-                options.view == "byte" || (options.view != "dashboard" && prefs.byte),
-                prefs.lookback,
-            ),
+            recorder,
+            byte,
             dialog,
             logo: load("WinRes", [96, 96], LOGO),
             panorama: load("Night shift", [480, 40], SKYLINE),
-            capture: options
-                .snapshot
-                .map(|path| (path, Instant::now() + options.after)),
+            capture: options.snapshot.map(|path| Capture {
+                deadline: Instant::now() + options.after,
+                destination: Some(path),
+            }),
         })
     }
 
@@ -202,6 +292,15 @@ impl App {
         self.byte.enabled && ctx.content_rect().width() >= 1300.0 && !self.table.expanded
     }
     fn draw_byte(&mut self, ui: &mut Ui, area: Rect) -> bool {
+        self.byte.archive_enabled = self.capture.is_none()
+            && !matches!(
+                self.recorder.clear_status(),
+                Some(crate::archive::ClearStatus::Clearing)
+            );
+        self.byte.set_swarm(
+            (self.table.pane == Pane::Swarm && self.swarm.combined()).then_some(&self.swarm),
+            self.private,
+        );
         self.byte.draw(
             ui,
             area,
@@ -217,15 +316,16 @@ impl App {
         }
     }
     fn focus_filter(&mut self) {
-        if self.table.containers {
-            self.containers.focus();
-        } else {
-            self.table.focus();
+        match self.table.pane {
+            Pane::Swarm => self.swarm.focus(),
+            Pane::Containers => self.containers.focus(),
+            Pane::Processes => self.table.focus(),
         }
     }
     fn keyboard(&mut self, ctx: &egui::Context) {
         if ctx.memory(|m| {
-            m.has_focus(table::search_id())
+            swarm::typing(m)
+                || m.has_focus(table::search_id())
                 || m.has_focus(containers::search_id())
                 || m.had_focus_last_frame(containers::search_id())
                 || m.has_focus(byte::input_id())
@@ -233,6 +333,35 @@ impl App {
                 || m.had_focus_last_frame(table::search_id())
         }) {
             return;
+        }
+        let shortcut = |key| ctx.input_mut(|i| i.consume_key(Modifiers::CTRL, key));
+        if self.dialog.is_none() {
+            if shortcut(Key::K) {
+                self.table.pane = Pane::Swarm;
+                return;
+            }
+            if shortcut(Key::R) {
+                self.dialog = Some(Dialog::Report);
+                return;
+            }
+            if shortcut(Key::Num9) {
+                self.set_dashboard(false);
+                self.byte.set_swarm(None, self.private);
+                self.byte.enabled = true;
+                self.byte.open_patterns();
+                if !self.byte_docked(ctx) {
+                    self.dialog = Some(Dialog::Guide);
+                }
+                return;
+            }
+            if shortcut(Key::B) {
+                self.byte.enabled = true;
+                if !self.byte_docked(ctx) {
+                    self.dialog = Some(Dialog::Guide);
+                }
+                self.byte.focus_question = true;
+                return;
+            }
         }
         let key = |k| ctx.input_mut(|i| i.consume_key(Modifiers::NONE, k));
         if self.dialog.is_some() {
@@ -252,20 +381,31 @@ impl App {
             self.toggle_byte(ctx);
         }
         if key(Key::C) {
-            self.table.containers = !self.table.containers;
+            self.table.pane = if self.table.pane == Pane::Containers {
+                Pane::Processes
+            } else {
+                Pane::Containers
+            };
         }
-        if !self.table.containers && key(Key::G) {
+        if key(Key::M) {
+            self.table.pane = if self.table.pane == Pane::Swarm {
+                Pane::Processes
+            } else {
+                Pane::Swarm
+            };
+        }
+        if self.table.pane == Pane::Processes && key(Key::G) {
             self.table.toggle_grouping();
         }
-        if !self.table.containers && key(Key::W) {
+        if self.table.pane == Pane::Processes && key(Key::W) {
             self.table.cycle_power();
         }
         for (k, reverse) in [(Key::S, false), (Key::R, true)] {
             if key(k) {
-                if self.table.containers {
-                    self.containers.cycle_sort(reverse);
-                } else {
-                    self.table.cycle_sort(reverse);
+                match self.table.pane {
+                    Pane::Containers => self.containers.cycle_sort(reverse),
+                    Pane::Processes => self.table.cycle_sort(reverse),
+                    Pane::Swarm => self.swarm.cycle_sort(reverse),
                 }
             }
         }
@@ -285,32 +425,42 @@ impl App {
         }
         for (k, step) in [(Key::ArrowUp, -1), (Key::ArrowDown, 1)] {
             if focus_free && key(k) {
-                if self.table.containers {
-                    self.containers.navigate(step);
-                } else {
-                    self.table.navigate(step);
+                match self.table.pane {
+                    Pane::Containers => self.containers.navigate(step),
+                    Pane::Processes => self.table.navigate(step),
+                    Pane::Swarm => self.swarm.navigate(step),
                 }
             }
         }
         if focus_free && key(Key::Enter) {
-            if self.table.containers {
+            if self.table.pane == Pane::Swarm {
+                if let Some(idx) = self.swarm.selection() {
+                    self.dialog = Some(Dialog::Machine(idx));
+                } else {
+                    self.swarm.edit(None);
+                    self.dialog = Some(Dialog::Swarm);
+                }
+            } else if self.table.pane == Pane::Containers {
                 self.containers.toggle_details();
             } else if let Some(id) = self.table.selected() {
                 self.dialog = Some(Dialog::Process(id));
             }
         }
         if key(Key::Escape) {
-            if self.table.containers
+            if self.table.pane == Pane::Swarm && self.swarm.clear_filter() {
+                return;
+            }
+            if self.table.pane == Pane::Containers
                 && (self.containers.dismiss_details() || self.containers.clear_filter())
             {
                 return;
             }
-            if !self.table.containers && !self.table.filter.is_empty() {
+            if self.table.pane == Pane::Processes && !self.table.filter.is_empty() {
                 self.table.search(String::new());
             } else if self.table.expanded {
                 self.table.expanded = false;
-            } else if self.table.containers {
-                self.table.containers = false;
+            } else if self.table.pane != Pane::Processes {
+                self.table.pane = Pane::Processes;
             } else if ctx.input(|i| i.viewport().fullscreen.unwrap_or(false)) {
                 ctx.send_viewport_cmd(ViewportCommand::Fullscreen(false));
             }
@@ -329,6 +479,44 @@ impl App {
             if key(*k) {
                 self.dialog = Some(Dialog::Instrument(Instrument::ALL[i]));
             }
+        }
+    }
+
+    fn sync_swarm(&mut self, ctx: &egui::Context) {
+        self.swarm.sharing = self.viewer.enabled();
+        self.swarm.mirrored = self.viewer.watching();
+        // An authenticated dashboard can request rankings only on connections
+        // the owner is already monitoring. It never adds an SSH destination.
+        self.swarm.exploring =
+            self.viewer.exploring() && (self.swarm.background || self.table.pane == Pane::Swarm);
+        let visible = self.swarm.mirrored || ctx.input(|i| i.viewport().visible() != Some(false));
+        let detail = match self.dialog {
+            Some(Dialog::Machine(index)) if visible => index.checked_sub(1),
+            _ => None,
+        };
+        let dashboard = self.table.pane == Pane::Swarm
+            && !self.table.expanded
+            && self.dialog.is_none()
+            && visible;
+        self.swarm
+            .rankings((dashboard || self.swarm.exploring) && !self.schedule.paused);
+        self.swarm.sync(
+            ctx,
+            self.table.pane == Pane::Swarm,
+            self.schedule.paused,
+            self.schedule.millis,
+            detail,
+        );
+        let inspecting = match self.dialog {
+            Some(Dialog::Machine(index)) if visible => Some(index),
+            _ => None,
+        };
+        self.swarm
+            .sync_container_detail(ctx, inspecting, self.private);
+        if self.table.pane != Pane::Swarm || !self.swarm.combined() {
+            self.byte.set_swarm(None, self.private);
+        } else if !self.byte_docked(ctx) && self.dialog != Some(Dialog::Guide) {
+            self.byte.forget_archive();
         }
     }
 
@@ -375,17 +563,7 @@ impl App {
         hline(p, r.left(), r.bottom() - 1.0, r.width(), EDGE);
 
         let maxed = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
-        let start = r.right() - if r.width() > 1130.0 { 466.0 } else { 437.0 };
-        let drag = ui.interact(
-            r.with_max_x(start - 3.0),
-            ui.scope_id().with("title-bar"),
-            Sense::click_and_drag(),
-        );
-        if drag.double_clicked() {
-            ctx.send_viewport_cmd(ViewportCommand::Maximized(!maxed));
-        } else if drag.drag_started() {
-            ctx.send_viewport_cmd(ViewportCommand::StartDrag);
-        }
+        let start = r.right() - if r.width() > 1130. { 466. } else { 437. };
         let size = if big { 52.0 } else { 44.0 };
         p.image(
             self.logo.id(),
@@ -411,10 +589,91 @@ impl App {
         );
         let x = name.right() + 19.0;
         vline(p, x - 1.0, y - 10.0, 20.0, EDGE);
-        let (light, state) = self.status(ctx);
+        let combined = self.table.pane == Pane::Swarm && self.swarm.combined();
+        let (mut light, mut state) = self.status(ctx);
+        if combined && !self.schedule.paused && !matches!(state, "DELAYED" | "STOPPED") {
+            let (live, total) = self.swarm.coverage();
+            (light, state) = if live == 0 {
+                (MUTED, "WAITING")
+            } else if live < total {
+                (GOLD, "PARTIAL")
+            } else {
+                (MINT, "LIVE")
+            };
+        }
         fill(p, rect(x + 15.0, y - 4.0, 8.0, 8.0), light);
         left(p, x + 31.0, y, state, pixel(21.0), light);
 
+        let width = if big { 212. } else { 190. };
+        let toggle = rect((x + 124.).min(start - width - 10.), y - 18., width, 36.);
+        for (i, area) in [
+            r.with_max_x(toggle.left() - 3.),
+            r.with_min_x(toggle.right() + 3.).with_max_x(start - 3.),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            if !area.is_positive() {
+                continue;
+            }
+            let drag = ui.interact(
+                area,
+                ui.scope_id().with(("title-bar", i)),
+                Sense::click_and_drag(),
+            );
+            if drag.double_clicked() {
+                ctx.send_viewport_cmd(ViewportCommand::Maximized(!maxed));
+            } else if drag.drag_started() {
+                ctx.send_viewport_cmd(ViewportCommand::StartDrag);
+            }
+        }
+        field(p, toggle, EDGE, INSET);
+        for (i, (label, glyph, color, hint)) in [
+            ("This PC", Glyph::Computer, MINT, "Show this PC’s dashboard"),
+            (
+                "Swarm",
+                Glyph::Swarm,
+                VIOLET,
+                "Combine live hosts and rank their busiest processes over SSH",
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let selected = combined == (i == 1);
+            let half = toggle.width() / 2.;
+            let area = rect(toggle.left() + i as f32 * half, y - 18., half, 36.).shrink(3.);
+            let background = i == 1 && self.swarm.monitoring_in_background();
+            let hint = if background {
+                "Saved hosts are monitored in all views. Change this in Settings → History."
+            } else {
+                hint
+            };
+            let response = click(ui, area, ("scope", i));
+            let hot = response.hovered() || response.has_focus();
+            let tint = if selected {
+                color
+            } else if hot {
+                BRIGHT
+            } else {
+                MUTED
+            };
+            if selected {
+                field(p, area, blend(EDGE, color, 0.4), blend(PANEL, color, 0.14));
+            } else if hot {
+                fill(p, area, RAISED);
+            }
+            let l = area.center().x - if i == 0 { 37. } else { 32. };
+            glyph.paint(p, pos2(l + 8., y), 16., tint);
+            if background {
+                fill(p, rect(area.right() - 9., area.top() + 4., 5., 5.), VIOLET);
+            }
+            left(p, l + 22., y, label, sans(13.), tint);
+            if response.on_hover_text(hint).clicked() && (!selected || self.table.expanded) {
+                ui.ctx().memory_mut(swarm::surrender);
+                self.set_dashboard(i == 1);
+            }
+        }
         let buttons = if r.width() > 1130.0 { 41.0 } else { 34.0 };
         let native_left = r.right() - buttons * 3.0 - 5.0;
         let max_icon = if maxed {
@@ -461,7 +720,11 @@ impl App {
             "settings",
             Glyph::Settings,
             false,
-            "Settings and shortcuts  [F1]",
+            self.recorder.problem().unwrap_or(if self.viewer.enabled() {
+                "Settings • Viewer enabled  [F1]"
+            } else {
+                "Settings and shortcuts  [F1]"
+            }),
         ) {
             self.dialog = Some(Dialog::Settings);
         }
@@ -513,7 +776,8 @@ impl App {
             INK,
         );
         Glyph::GearDown.paint(p, pos2(speed.right() - 13.0, y), 10.0, MUTED);
-        let speed_button = res.on_hover_text("Choose sampling interval");
+        let speed_button =
+            res.on_hover_text("Set the sampling interval for this PC and all Swarm hosts");
         Popup::menu(&speed_button).width(80.0).gap(5.0).show(|ui| {
             ui.spacing_mut().item_spacing.y = 3.0;
             for ms in CADENCES {
@@ -555,6 +819,13 @@ impl App {
         {
             self.toggle_byte(ctx);
         }
+        if self.viewer.enabled() {
+            let color = if self.viewer.watching() { MINT } else { CYAN };
+            fill(p, rect(origin + 2., y + 12., 30., 3.), color);
+        }
+        if self.recorder.problem().is_some() {
+            fill(p, rect(origin + 28., y - 16., 6., 6.), GOLD);
+        }
         let gap = Rect::from_min_max(pos2(start, r.top()), pos2(guide.left() - 1.0, r.bottom()));
         if gap.is_positive()
             && ui
@@ -584,7 +855,12 @@ impl App {
             p,
             x + 22.0,
             y,
-            format!("Up {}", format::duration(self.sample.host.uptime_secs)),
+            if self.swarm.combined() {
+                let (live, total) = self.swarm.coverage();
+                format!("{live} of {total} hosts")
+            } else {
+                format!("Up {}", format::duration(self.sample.host.uptime_secs))
+            },
             mono(12.5),
             MUTED,
         )
@@ -597,12 +873,20 @@ impl App {
                 p,
                 x + 17.0,
                 y,
-                format!("Sample {:.1} ms", self.sample.collection_ms),
+                if self.swarm.combined() {
+                    format!("Interval {}", format::refresh(self.schedule.millis))
+                } else {
+                    format!("Sample {:.1} ms", self.sample.collection_ms)
+                },
                 mono(12.0),
                 DIM,
             );
             ui.interact(sampling, ui.scope_id().with("duration"), Sense::hover())
-                .on_hover_text("Elapsed time to collect all counters, including driver calls.");
+                .on_hover_text(if self.swarm.combined() {
+                    "Sampling interval for this PC and every connected host."
+                } else {
+                    "Elapsed time to collect all counters, including driver calls."
+                });
         }
         let mut labels_end = x;
         if r.width() > 980.0 {
@@ -636,7 +920,11 @@ impl App {
         }
         let x = r.right() - RANGE_WIDTH;
         let room = x - 10. - labels_end;
-        let age = self.history.elapsed_seconds();
+        let age = if self.swarm.combined() {
+            self.swarm.combined_age()
+        } else {
+            self.history.elapsed_seconds()
+        };
         let caption = if age > 0 && age < self.window && room > 114. {
             let description = if room > 205. { "Graph history   " } else { "" };
             format!(
@@ -658,15 +946,18 @@ impl App {
             || self.schedule.paused
             || self.waiting_since.is_some()
             || ctx.input(|i| i.viewport().visible() == Some(false))
-            || self.capture.as_ref().is_some_and(|(_, deadline)| {
-                deadline.saturating_duration_since(Instant::now()) <= Duration::from_millis(200)
-            })
+            || self.capture.is_some()
             || !matches!(self.dialog, Some(Dialog::Instrument(_)))
                 && (self.table.expanded || self.dialog.is_some())
         {
             return 1.0;
         }
-        let Some(last) = self.last_read else {
+        let stamp = if self.swarm.combined() && self.dialog.is_none() {
+            self.swarm.transition_at()
+        } else {
+            self.last_read
+        };
+        let Some(last) = stamp else {
             return 1.0;
         };
         let t = (last.elapsed().as_secs_f32() / 0.215).clamp(0.0, 1.0);
@@ -678,17 +969,40 @@ impl App {
     }
 
     fn screenshot(&mut self, ctx: &egui::Context) {
-        let Some((_, deadline)) = self.capture.as_ref() else {
+        let Some(capture) = self.capture.as_mut() else {
             return;
         };
-        let delay = deadline.saturating_duration_since(Instant::now());
+        if capture.destination.is_none() {
+            return;
+        }
+        let delay = capture.deadline.saturating_duration_since(Instant::now());
         if !delay.is_zero() {
             ctx.request_repaint_after(delay);
             return;
         }
-        let Some((path, _)) = self.capture.take() else {
+        // A covered window may not have painted even once. Start or poll
+        // the initial read here so the PNG never contains a loading screen.
+        let ready = match self.dialog {
+            Some(Dialog::Report) => self.report.snapshot_ready(ctx, self.private),
+            Some(Dialog::Agents) => self
+                .agents
+                .get_or_insert_default()
+                .snapshot_ready(ctx, self.private),
+            _ => true,
+        };
+        if !ready && capture.deadline.elapsed() < Duration::from_secs(10) {
+            ctx.request_repaint_after(Duration::from_millis(100));
+            return;
+        }
+        let Some(path) = capture.destination.take() else {
             return;
         };
+        if !ready {
+            eprintln!("Could not save snapshot: timed out reading the selected view.");
+            ctx.send_viewport_cmd(ViewportCommand::Close);
+            ctx.request_repaint();
+            return;
+        }
         let close = ctx.clone();
         ctx.request_screenshot(move |image| {
             let save = || -> Result<(), Box<dyn std::error::Error>> {
@@ -712,32 +1026,60 @@ impl App {
 }
 
 impl eframe::App for App {
+    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw: &mut egui::RawInput) {
+        // Keep desktop pointer motion and keyboard input out of snapshot exports.
+        if self.capture.is_some() {
+            raw.events.retain(|e| matches!(e, Event::WindowFocused(_)));
+        }
+    }
+
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.viewer.stop();
+        self.control = None;
+        self.swarm.stop();
+        self.recorder.stop();
+        let Some(old) = self.preferences.take() else {
+            return;
+        };
         let prefs = Preferences {
             millis: self.schedule.millis,
             history: self.window,
             sensors: self.schedule.gpu_sensors,
-            motion: self.motion,
-            byte_reactions: self.byte_reactions,
+            motion: self.motion_override,
+            byte_reactions: self.reactions_override,
             byte: self.byte.enabled,
             lookback: self.byte.window,
             grouped: self.table.grouped,
             topmost: self.topmost,
             sort: self.table.sort,
+            ..old.clone()
         };
-        if self.preferences.is_some_and(|old| old != prefs) {
-            prefs.save();
-        }
+        prefs.save_display(&old);
     }
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        if self.capture.is_some() && ctx.input(|i| i.viewport().visible() == Some(false)) {
-            ctx.send_viewport_cmd(ViewportCommand::RequestPaintWhileHidden);
+        // Logic runs even when covered. A pending egui screenshot requests
+        // its own paint, so submit it once the requested view is ready.
+        self.screenshot(ctx);
+        if let Some(pending) = self
+            .control
+            .as_ref()
+            .and_then(crate::control::Control::take)
+        {
+            pending.handle(|request| self.handle_command(ctx, request));
+        }
+        if self.swarm.reload_if_changed(ctx)
+            && matches!(self.dialog, Some(Dialog::Machine(i)) if i > 0)
+        {
+            // Remote detail dialogs are indexed by their saved slot.
+            self.dialog = None;
         }
         let inbox = self.monitor.take();
-        let active = self.table.containers
+        let active = self.table.pane == Pane::Containers
             && !self.schedule.paused
-            && (self.capture.is_some() || ctx.input(|i| i.viewport().visible() != Some(false)));
-        if !self.table.containers || (!active && !self.schedule.paused) {
+            && (self.capture.is_some()
+                || self.viewer.watching()
+                || ctx.input(|i| i.viewport().visible() != Some(false)));
+        if self.table.pane != Pane::Containers || (!active && !self.schedule.paused) {
             // A pause preserves only a snapshot of the open view. Never
             // present readings from an earlier visit as the current list.
             self.containers.clear_snapshot();
@@ -753,8 +1095,11 @@ impl eframe::App for App {
             self.containers.set(engines);
         }
         if self.schedule.paused {
+            self.sync_swarm(ctx);
+            self.mirror(ctx, true);
             return;
         }
+        self.swarm.record_intervals(inbox.swarm);
         self.history.append(inbox.history);
         self.byte.journal.append(inbox.journal, self.private);
         // Private snapshots never receive process identities from the tracker.
@@ -766,6 +1111,11 @@ impl eframe::App for App {
         if let Some(mut update) = inbox.latest
             && (update.ready || self.last_read.is_none())
         {
+            if self.motion_override.is_none() || self.reactions_override.is_none() {
+                let system = preferences::system_motion();
+                self.motion = self.motion_override.unwrap_or(system);
+                self.byte_reactions = self.reactions_override.unwrap_or(system);
+            }
             // Reuse the normal process snapshot. Even wsl.exe --list is
             // unnecessary on a PC without an active WSL environment.
             if update.data.host.processes_valid {
@@ -775,9 +1125,13 @@ impl eframe::App for App {
                         .any(|name| p.name.eq_ignore_ascii_case(name))
                 });
             }
+            self.swarm.wsl_running = self.wsl_running;
             if self.private {
                 anonymize(&mut update.data);
             }
+            // The table takes ownership of the process vector. Let Swarm
+            // inspect the same redacted observation before it is moved.
+            self.swarm.record_local(&update.data.host, update.ready);
             self.table
                 .update(&mut update.data, ctx.input(|i| i.pointer.primary_down()));
             if update.ready {
@@ -788,9 +1142,16 @@ impl eframe::App for App {
             self.sampled_at = update.time;
             self.sample = update.data;
         }
+        self.sync_swarm(ctx);
+        // Service a pending viewer after draining the sampler. Covered
+        // windows may have no paint pass before the next sampling tick.
+        self.mirror(ctx, true);
     }
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        self.byte.input_changed = false;
+        let shareable = self.can_mirror();
+        chart::marker::reset(&ctx);
         let r = ui.max_rect();
         let zoom = ctx.zoom_factor();
         let target = display_scale(r.size() * zoom);
@@ -803,6 +1164,12 @@ impl eframe::App for App {
         self.keyboard(&ctx);
         self.transition = self.transition(&ctx);
         fill(ui.painter(), r, BASE);
+        // Explicit report exports contain only the requested archive or
+        // board. Do not include the live process table behind the sheet.
+        if self.capture.is_some() && matches!(self.dialog, Some(Dialog::Report | Dialog::Agents)) {
+            self.dialogs(&ctx);
+            return;
+        }
         let compact = r.height() < 805.0;
         let header_h = if compact { 60.0 } else { 80.0 };
         let margin = if compact { 10.0 } else { 15.0 };
@@ -815,7 +1182,7 @@ impl eframe::App for App {
             r.width() - margin * 2.0,
             r.height() - header_h - footer_h - gap,
         );
-        if self.byte_docked(&ctx) && self.dialog != Some(Dialog::Guide) {
+        let dock = if self.byte_docked(&ctx) && self.dialog != Some(Dialog::Guide) {
             let width = if body.width() >= 1640. {
                 324.
             } else if body.width() >= 1440. {
@@ -825,31 +1192,61 @@ impl eframe::App for App {
             };
             let side = body.with_min_x(body.right() - width);
             body.set_right(side.left() - gap);
-            if self.draw_byte(ui, side) {
-                self.byte.enabled = false;
-            }
-        }
+            Some(side)
+        } else {
+            None
+        };
         if !self.table.expanded {
             let top_h = (r.height() * 0.268).clamp(190.0, 322.0).round();
             let bottom_h = (r.height() * 0.173).clamp(130.0, 224.0).round();
             let panels = body.with_max_y(body.top() + top_h + bottom_h + gap);
-            if let Some(which) = self.dashboard().show(ui, panels, top_h, gap) {
+            if self.table.pane == Pane::Swarm && self.swarm.combined() {
+                if let Some(idx) =
+                    self.swarm
+                        .overview(ui, panels, gap, self.window, self.transition)
+                {
+                    self.dialog = Some(Dialog::Machine(idx));
+                }
+            } else if let Some(which) = self.dashboard().show(ui, panels, top_h, gap) {
                 self.dialog = Some(Dialog::Instrument(which));
             }
             body.set_top(panels.bottom() + gap);
         }
-        if self.table.containers {
-            if self.containers.show(
-                ui,
-                body,
-                &mut self.table.expanded,
-                self.schedule.paused,
-                self.container_feed.loading(),
-            ) {
-                self.table.containers = false;
+        if let Some(side) = dock
+            && self.draw_byte(ui, side)
+        {
+            self.byte.enabled = false;
+        }
+        match self.table.pane {
+            Pane::Containers => {
+                self.table.pane = self.containers.show(
+                    ui,
+                    body,
+                    &mut self.table.expanded,
+                    self.schedule.paused,
+                    self.container_feed.loading(),
+                )
             }
-        } else if let Some(row) = self.table.show(ui, body, &mut self.icons) {
-            self.dialog = Some(Dialog::Process(row));
+            Pane::Processes => {
+                if let Some(row) = self.table.show(ui, body, &mut self.icons) {
+                    self.dialog = Some(Dialog::Process(row));
+                }
+            }
+            Pane::Swarm => {
+                let (color, status) = self.status(&ctx);
+                let local = (status, color);
+                match self
+                    .swarm
+                    .show(ui, body, &mut self.table.expanded, local, &self.history)
+                {
+                    swarm::Action::Pane(pane) => self.table.pane = pane,
+                    swarm::Action::Manage => self.dialog = Some(Dialog::Swarm),
+                    swarm::Action::Report => self.dialog = Some(Dialog::Report),
+                    swarm::Action::Agents => self.dialog = Some(Dialog::Agents),
+                    swarm::Action::Inspect(idx) => self.dialog = Some(Dialog::Machine(idx)),
+                    swarm::Action::None => (),
+                }
+            }
         }
         self.footer(
             ui,
@@ -860,11 +1257,26 @@ impl eframe::App for App {
                 footer_h,
             ),
         );
-        self.dialogs(&ctx);
         if self.dialog.is_none() {
             resize(ui, r);
         }
-        self.screenshot(&ctx);
+        let shareable = shareable && self.can_mirror();
+        self.dialogs(&ctx);
+        if self.dialog != Some(Dialog::Report) {
+            self.report.dismiss();
+        }
+        if self.dialog != Some(Dialog::Agents) {
+            self.agents = None;
+        }
+        if let Some(mark) = chart::marker::current(&ctx)
+            && (mark.foreground || (dock.is_none() && self.dialog.is_none()))
+        {
+            self.byte.spike_card(&ctx, mark, self.schedule.paused);
+        }
+        // Act on a pause, a host edit or a tab switch in the same frame,
+        // including the final visible frame before the app is covered.
+        self.sync_swarm(&ctx);
+        self.mirror(&ctx, shareable);
     }
     fn clear_color(&self, _: &Visuals) -> [f32; 4] {
         BASE.to_normalized_gamma_f32()
@@ -907,7 +1319,22 @@ fn anonymize(data: &mut Sample) {
     }
     rekey(&mut data.gpu.processes, &aliases);
     rekey(&mut data.gpu.engines, &aliases);
+    // Use one anonymous label per group so a private grouped capture
+    // preserves the member counts and sums of the original snapshot.
+    let mut applications = std::collections::HashMap::new();
     for (i, item) in data.host.processes.iter_mut().enumerate() {
+        let label = item
+            .application
+            .as_deref()
+            .unwrap_or(&item.name)
+            .to_lowercase();
+        let next = applications.len() + 1;
+        item.application = Some(
+            applications
+                .entry(label)
+                .or_insert_with(|| std::sync::Arc::<str>::from(format!("App {next:03}")))
+                .clone(),
+        );
         item.name = format!("Process {:03}", i + 1);
         item.pid = i as u32 + 100;
         item.parent_pid = 0;

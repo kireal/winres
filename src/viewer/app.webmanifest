@@ -1,0 +1,12 @@
+{
+  "name": "WinRes",
+  "short_name": "WinRes",
+  "description": "Read-only resource monitor for this PC and its Swarm",
+  "display": "standalone",
+  "id": "/",
+  "start_url": "/",
+  "scope": "/",
+  "background_color": "#0c1221",
+  "theme_color": "#0c1221",
+  "icons": [{ "src": "/icon.png", "sizes": "512x512", "type": "image/png" }]
+}

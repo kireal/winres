@@ -16,7 +16,7 @@ pub struct Table {
     power_view: Option<Column>,
     pub grouped: bool,
     pub expanded: bool,
-    pub containers: bool,
+    pub pane: super::Pane,
     pub filter: String,
     pub rows: Vec<Row>,
     groups: Vec<Row>,
@@ -89,8 +89,13 @@ impl Table {
             &self.rows
         };
         self.order.clear();
-        self.order
-            .extend((0..rows.len()).filter(|i| query.matches(&rows[*i])));
+        self.order.extend((0..rows.len()).filter(|&i| {
+            if self.grouped {
+                query.matches_group(&rows[i], &self.rows)
+            } else {
+                query.matches(&rows[i])
+            }
+        }));
         self.order.sort_unstable_by(|i, j| {
             let (a, b) = (&rows[*i], &rows[*j]);
             if self.grouped && self.sort.column == Column::Pid {
@@ -176,52 +181,16 @@ impl Table {
     fn toolbar(&mut self, ui: &mut Ui, r: Rect) {
         let p = ui.painter().clone();
         let y = r.center().y;
-        let x = r.left() + 16.0;
-        Glyph::Task.paint(&p, pos2(x + 11.0, y), 24.0, MINT);
-        let title = if self.grouped { "GROUPS" } else { "PROCESSES" };
-        let t = left(&p, x + 32.0, y, title, pixel(25.0), BRIGHT);
         let count = if self.filter.is_empty() {
             format!("{}", self.active().len())
         } else {
             format!("{} / {}", self.order.len(), self.active().len())
         };
-        let width = count.len() as f32 * 8.0 + 16.0;
-        let badge = rect(t.right() + 10.0, y - 11.0, width, 22.0);
-        field(&p, badge, EDGE, RAISED);
-        center(&p, badge.center().x, y, count, mono(12.5), INK);
-        let containers = rect(badge.right() + 12.0, y - 15., 118., 30.);
-        let switch = click(ui, containers, "show-containers");
-        let hot = switch.hovered() || switch.has_focus();
-        field(
-            &p,
-            containers,
-            if hot { CYAN } else { EDGE },
-            if hot { rgb(0x173349) } else { RAISED },
-        );
-        Glyph::Container.paint(&p, pos2(containers.left() + 18., y), 17., CYAN);
-        left(
-            &p,
-            containers.left() + 34.,
-            y,
-            "Containers",
-            sans(13.),
-            if hot { BRIGHT } else { INK },
-        );
-        if switch
-            .on_hover_text("Show running Docker containers in WSL and Windows  [C]")
-            .clicked()
-        {
-            self.containers = true;
-        }
-        if self.stale && !self.rows.is_empty() && r.width() > 970. {
-            left(
-                &p,
-                containers.right() + 10.0,
-                y,
-                "Last reading",
-                sans(12.5),
-                GOLD,
-            );
+        let unit = if self.grouped { "groups" } else { "processes" };
+        let (pane, tabs_end) = super::tabs::show(ui, r, super::Pane::Processes, &count, unit);
+        self.pane = pane;
+        if self.stale && !self.rows.is_empty() && r.width() > 1140. {
+            left(&p, tabs_end + 10.0, y, "Last reading", sans(12.5), GOLD);
         }
 
         let end = r.right() - 15.0;
@@ -260,13 +229,19 @@ impl Table {
         glyph.paint(&p, pos2(group.left() + 18.0, y), 15.0, fg);
         left(&p, group.left() + 34.0, y, label, sans(13.0), fg);
         if res
-            .on_hover_text("Combine processes with the same executable name  [G]")
+            .on_hover_text(if self.grouped {
+                "Show individual processes  [G]"
+            } else {
+                "Group applications with their helpers and Codex commands  [G]"
+            })
             .clicked()
         {
             self.toggle_grouping();
         }
 
-        let w = (r.width() * 0.24).clamp(220.0, 355.0);
+        let w = (r.width() * 0.24)
+            .clamp(220.0, 355.0)
+            .min(group.left() - tabs_end - 20.);
         let search = rect(group.left() - w - 9.0, y - 15.0, w, 30.0);
         let focused = ui.memory(|m| m.has_focus(search_id()));
         field(
@@ -302,8 +277,7 @@ impl Table {
         if response.lost_focus() && ui.input(|i| i.key_pressed(Key::Escape)) {
             self.search(String::new());
         }
-        response
-            .on_hover_text("Search by name or PID. Combine filters like cpu>2 ram>1g or net>50k.");
+        response.on_hover_text("Search by app, executable or PID. Try app:Codex or cpu>2 ram>1g.");
         let clear = rect(search.right() - 27.0, y - 12.0, 24.0, 24.0);
         if self.filter.is_empty() {
             if !focused {
@@ -397,10 +371,12 @@ impl Table {
                     MINT,
                 );
             }
-            let hint = if col == Column::Pid && self.grouped {
-                "Processes per application"
-            } else {
-                col.hint()
+            let hint = match (self.grouped, col) {
+                (true, Column::Pid) => "Processes per application",
+                (true, Column::Name) => {
+                    "Application or executable. Open a group to see its processes."
+                }
+                _ => col.hint(),
             };
             if col.is_power() {
                 response.context_menu(|ui| {
@@ -698,6 +674,120 @@ mod tests {
         }
         table.toggle_grouping();
         assert_eq!(table.order, [3]);
+    }
+
+    #[test]
+    fn app_groups_total_every_member_and_preserve_helper_name_and_pid_filters() {
+        let mut table = Table::default();
+        for (pid, name, app) in [
+            (30, "zsh", Some("Codex")),
+            (40, "Codex (Aperitif Renderer)", Some("Codex")),
+            (50, "codex", Some("Codex")),
+            (60, "zsh", None),
+            (70, "Codex Notes", None),
+        ] {
+            table.rows.push(Row {
+                pid,
+                started: pid.into(),
+                name: name.into(),
+                application: app.map(Into::into),
+                cpu: 2.0,
+                rates_valid: true,
+                memory: 1024,
+                count: 1,
+                threads: 3,
+                read: 42,
+                write: 1024,
+                network: Some(200),
+                disk_specific: true,
+                ..Default::default()
+            });
+            table.engines.insert(pid, vec![((1, 0, 0), 10.)]);
+        }
+        table.toggle_grouping();
+        assert_eq!(table.active().len(), 3);
+        let group = &table.active()[0];
+        assert_eq!(group.name, "Codex");
+        assert_eq!((group.pid, group.started, group.count), (50, 50, 3));
+        assert_eq!(
+            (group.cpu, group.memory, group.gpu, group.threads),
+            (6., 3072, Some(30.), 9)
+        );
+        assert_eq!(
+            (group.read, group.write, group.network),
+            (126, 3072, Some(600))
+        );
+        let exact = Query::for_app(&group.name);
+        for text in [
+            "app:Codex",
+            "renderer pid=40 ram=3k",
+            "zsh pid=30",
+            "codex zsh cpu=6",
+        ] {
+            table.search(text.into());
+            assert_eq!(table.order, [0], "{text}");
+        }
+        for text in [
+            "renderer pid=30",
+            "zsh pid=40",
+            "app:Codex pid=60",
+            "zsh renderer",
+        ] {
+            table.search(text.into());
+            assert!(table.order.is_empty(), "{text}");
+        }
+        table.toggle_grouping();
+        table.search(exact);
+        assert_eq!(table.order.len(), 3);
+        assert!(table.order.iter().all(|&i| table.active()[i].pid <= 50));
+        table.search("app:Codex zsh".into());
+        assert_eq!(table.order, [0]);
+        assert_eq!(table.active()[0].name, "zsh");
+        table.search("codex".into());
+        assert!(!table.order.contains(&0));
+        assert!(table.order.contains(&1) && table.order.contains(&2));
+    }
+
+    #[test]
+    fn prefer_the_desktop_app_for_the_group_icon() {
+        let rows = [(20, "codex"), (45, "Codex"), (19, "zsh")].map(|(pid, name)| Row {
+            pid,
+            started: pid.into(),
+            name: name.into(),
+            application: Some("Codex".into()),
+            count: 1,
+            ..Default::default()
+        });
+        let groups = process::group(&rows, &EngineReadings::default());
+        assert_eq!((groups[0].pid, groups[0].started), (45, 45));
+    }
+
+    #[test]
+    fn group_drill_down_is_exact_for_multiword_and_operator_names() {
+        for name in [
+            "Photo Editor",
+            "Pro  Editor",
+            "Écran",
+            "Tools \"A\"",
+            "w>2",
+            "a\\b",
+        ] {
+            let mut table = Table::default();
+            for app in [name.to_owned(), format!("{name} Plus")] {
+                table.rows.push(Row {
+                    application: Some(app.into()),
+                    name: "worker".into(),
+                    memory: 1024,
+                    count: 1,
+                    ..Default::default()
+                });
+            }
+            let filter = format!("{} ram=1k", Query::for_app(name));
+            table.search(filter);
+            assert_eq!(table.order, [0], "{name}");
+            table.toggle_grouping();
+            assert_eq!(table.order, [0], "{name}");
+        }
     }
 
     #[test]

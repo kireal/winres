@@ -2,9 +2,33 @@
 
 ## Design
 
-WinRes takes its compact CPU, GPU and power overview from [macmon](https://github.com/vladkens/macmon/tree/73d58f51f609cc7c4285440a76e931dfd20f3e11). The resource panels, meters, paired traffic charts and sortable process list follow [btop](https://github.com/aristocratos/btop/tree/d6bc536030fb0485a0cc944f47a18ee61c258aa3). Both repositories were used as references. The Windows collectors, rendering code, Byte, skyline, pixel glyphs and icon artwork were built independently for this app.
+WinRes takes its compact CPU, GPU and power overview from [macmon](https://github.com/vladkens/macmon/tree/73d58f51f609cc7c4285440a76e931dfd20f3e11). The resource panels, meters, paired traffic charts and sortable process list follow [btop](https://github.com/aristocratos/btop/tree/d6bc536030fb0485a0cc944f47a18ee61c258aa3). Both repositories were used as references. WinRes introduced the original Windows collectors, Byte, skyline, pixel glyphs and artwork. Later shared monitor features come from the sibling MacRes project.
 
 The interface uses [Jersey 10](https://github.com/google/fonts/tree/main/ofl/jersey10) for pixel headings, [Geist](https://github.com/vercel/geist-font) for text and [JetBrains Mono](https://github.com/JetBrains/JetBrainsMono) for readings. Their Open Font License files are in `assets/fonts` and the packaged notices.
+
+## MacRes parity
+
+The Windows 0.5.0 port uses [MacRes 0.5.0](https://github.com/kireal/macres/tree/67c4885e7ed80cba4a3860ead58181ebcd793e34) at `67c4885e7ed80cba4a3860ead58181ebcd793e34`. The two sibling projects share their MIT license. This is a Windows x64 executable. No installation of MacRes is required.
+
+| Area | Windows implementation |
+| --- | --- |
+| Charts, burst annotations, process grouping and Byte | Rust and egui. Windows image names, PID and creation time identify tasks. Recognized helpers can inherit an app family from a verified parent. |
+| Per-thread clocks | The same PDH processor performance array supplies the aggregate and logical CPU estimates. Numeric group and CPU ordering matches load meters. Missing or duplicate rows suppress per-CPU estimates. |
+| Swarm | One Windows OpenSSH child per active remote host. The board reuses local samples. Remote commands come from fixed embedded collectors. |
+| History and agent board | Bundled SQLite, a bounded writer queue, Windows file locks, Windows uptime checks and a separate advisory job file. Recording defaults to off. |
+| Viewer | Read-only loopback HTTP, Windows socket events, shared on-demand frames and a data-only dashboard. The monitor renders with OpenGL. |
+| Settings and CLI | One GUI-subsystem EXE, account-scoped local named pipes, Windows system motion and `%LOCALAPPDATA%\WinRes`. |
+
+Apple-only Metal, desktop menus and local Apple silicon telemetry stay on macOS. Windows keeps its native title bar controls, GPU providers, memory accounting, optional temperature sources and WSL container view. GPU memory figures use Windows dedicated and shared counters.
+
+### Remote collector provenance
+
+The [collector protocol](SwarmProtocol.md) and sources ship in the source ZIP. The Windows build embeds a universal Mac sampler so adding a supported Mac does not require Xcode on this PC. The Mac helper is never executed on Windows. The live app only sends a collector to hosts selected for monitoring.
+
+- The [upstream 0.5.0 ZIP](https://github.com/kireal/macres/releases/download/v0.5.0/MacRes-apple-silicon.zip) has SHA-256 `2ac88fcc2c2737801cd6a068acec8745f6694b727abbf9f10e0b2514484a432c`. The embedded gzip/base64 data and SHA-256 in that release match `assets/swarm.b64` and `assets/swarm.sha256` byte for byte. The same collector appeared in MacRes 0.4.0.
+- The decompressed 119,776-byte universal helper has SHA-256 `8933053e0b61d48a7ef62112f6ba55223b2e3b44e61e898ef8e1e5d22cbf4195`. `build.ps1` verifies the compressed asset before packaging. The Mac dispatcher checks the received bytes and ad hoc signature. An ad hoc signature conveys no external publisher identity.
+- To rebuild on a Mac with the Xcode toolchain, create an empty output directory and run `bash scripts/build-sampler.sh /path/to/output` from the source root. The source is `native/swarm.c` with `native/tasks.h` and `native/volume.h`. Different toolchains can produce different binaries. Treat both outputs as one reviewed change and rerun the Windows command-length and protocol tests.
+- The SSH command must fit the [Windows process command line](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-createprocessw). Fixed POSIX scripts use LF line endings. A regression test budgets UTF-16 units including quoting and the destination. The local control pipe uses an explicit account ACL and rejects network clients. See [Microsoft’s named pipe access rules](https://learn.microsoft.com/en-us/windows/win32/ipc/named-pipe-security-and-access-rights).
 
 ## Windows data path
 
@@ -52,7 +76,7 @@ The journal is bounded by time and count. It stores compact readings and the lea
 
 ### App patterns
 
-The [process tracker](../src/patterns.rs) keys each running instance by PID and creation time. It integrates readings into 30-second intervals in memory, using at most an hour of history per process. About every ten seconds the sampler ranks findings for 15, 30 and 60 minutes. It excludes the oldest interval if that interval straddles the cutoff. The duration shown with a finding reflects the data used to calculate it.
+The [process tracker](https://github.com/kireal/winres/blob/v0.5.0/src/patterns.rs) keys each running instance by PID and creation time. It integrates readings into 30-second intervals in memory, using at most an hour of history per process. About every ten seconds the sampler ranks findings for 15, 30 and 60 minutes. It excludes the oldest interval if that interval straddles the cutoff. The duration shown with a finding reflects the data used to calculate it.
 
 | Finding | Minimum evidence |
 | --- | --- |
@@ -67,7 +91,7 @@ The [process tracker](../src/patterns.rs) keys each running instance by PID and 
 
 Growth requires at least three minutes of continuous readings. Byte compares the first and final thirds and requires the middle average to be 20–80% of the way between them. The most recent average must retain at least 60% of the rise. A pause, missing process sample or gap longer than 7.5 seconds breaks a trend. Transfer totals keep bytes actually observed on either side of a gap.
 
-The tracker follows up to 2,048 processes, prioritizing existing instances when a snapshot is larger. Byte flags affected windows. The [overview](../src/ui/byte/patterns.rs) limits repetition of the same app or type of finding. Direct questions and the process panel use all qualifying results. Exited processes drop out of the tracker. The separate host journal can still identify a past leader. Private snapshots omit app patterns.
+The tracker follows up to 2,048 processes, prioritizing existing instances when a snapshot is larger. Byte flags affected windows. The [overview](https://github.com/kireal/winres/blob/v0.5.0/src/ui/byte/patterns.rs) limits repetition of the same app or type of finding. Direct questions and the process panel use all qualifying results. Exited processes drop out of the tracker. The separate host journal can still identify a past leader. Private snapshots omit app patterns.
 
 ## Rendering and verification
 
@@ -94,6 +118,15 @@ To measure the tracker alone, run `cargo test --release --locked patterns::tests
 The regular tests cover device identity, resets, grouping, filters, sampling gaps, helper timeouts, simulated HWiNFO data, display scaling, chart geometry, keyboard navigation, process trends, PID reuse and a synthetic hour of activity.
 
 ### Local performance measurements
+
+In an optimized 0.5.0 Windows run with a 32-thread processor, 20 samples and 160 headless frames consumed 0.6094 CPU seconds in 20.03 seconds with motion on and 607 processes. With motion off, 12 samples and 12 frames used 0.3438 CPU seconds in 12.01 seconds with 587 processes. These are 0.095% and 0.089% of total logical CPU time. They include the local collectors, Byte and frame preparation. They exclude the native window, driver presentation, viewer clients, remote connections and recording.
+
+At 3840 × 2160 with one hour of synthetic history, median CPU preparation and tessellation took 0.475 ms without motion and 1.916 ms during transitions in the same run. A second run under load measured 0.664 and 2.745 ms. These measurements are machine-specific. They do not compare Windows hardware with a Mac.
+
+A separate native-window comparison used a fresh profile per run, 1760 × 930, one-second sampling, one hour of chart history, grouped processes, GPU sensors and Byte. Over 19 seconds after warmup, both 0.3.1 and 0.5.0 measured 0.221% of total CPU with chart motion on. With motion off, 0.3.1 measured 0.098% and 0.5.0 measured 0.116%. Working sets ranged from 116.4 to 117.7 MiB. These short samples ran sequentially under a changing system workload.
+
+A separate synthetic archive with 13 hosts, 10,080 minutes and five process leaders per minute took 1.06 seconds for a weekly report on this PC. An on-demand mirror encoding test used a 3520 × 1860 dashboard and took a median 9.32 ms. The mirror and report use worker threads. Run `cargo test --release --locked -- --ignored --test-threads=1 --nocapture` to include optional local hardware, container and benchmark checks.
+
 
 On a Ryzen 9 9950X3D running Windows 11, a v0.3.0 run with Byte and smooth updates enabled took 0.4062 CPU seconds over 20.02 seconds for the live collectors and headless dashboard together. This is 0.063% of the machine’s 32 logical processors combined. The test prepared 161 frames and ended with 424 processes. The one-hour synthetic chart test measured 0.88 ms median frame preparation at 1760 × 930 and 2.32 ms at 3840 × 2160. These timings exclude native window presentation and OpenGL driver work.
 

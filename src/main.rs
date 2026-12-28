@@ -3,18 +3,33 @@
 #[cfg(not(target_os = "windows"))]
 compile_error!("WinRes uses Windows performance counters and DXGI. Build on Windows.");
 
+mod archive;
+mod config_lock;
 mod containers;
+mod control;
 mod history;
 mod icons;
 mod insights;
 mod patterns;
+mod platform;
 mod process;
+mod swarm;
 mod telemetry;
+mod viewer;
 
 mod ui;
 
 use eframe::egui;
 use std::{path::PathBuf, time::Duration};
+
+/// Resolve the same profile for the GUI and for CLI calls from any directory.
+fn support_dir() -> std::io::Result<PathBuf> {
+    let path = PathBuf::from(std::env::var_os("LOCALAPPDATA").ok_or(std::io::ErrorKind::NotFound)?);
+    if !path.is_absolute() {
+        return Err(std::io::ErrorKind::InvalidInput.into());
+    }
+    Ok(path.join("WinRes"))
+}
 
 struct Launch {
     size: [f32; 2],
@@ -72,6 +87,15 @@ impl Launch {
 }
 
 fn main() -> eframe::Result {
+    if let Some(first) = std::env::args_os().nth(1)
+        && let Some(flag) = first.to_str()
+        && (!flag.starts_with('-') || matches!(flag, "-V" | "--version" | "--help" | "-h"))
+    {
+        platform::console();
+        if let Some(code) = control::command().or_else(archive::cli::command) {
+            std::process::exit(code);
+        }
+    }
     let launch = Launch::read();
     let capture = launch.snapshot.is_some();
     let options = eframe::NativeOptions {

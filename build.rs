@@ -49,6 +49,14 @@ fn main() {
     fs::write(out.join("skyline.rgba"), skyline::render()).unwrap();
     let poses: Vec<u8> = (0..5).flat_map(lookout::render).collect();
     assert_eq!(poses.len(), 160 * 56 * 4 * 5);
+    // The viewer reuses the same artwork and does not fetch external assets.
+    fs::write(out.join("icon.png"), rgba_png(&mascot::logo(512), 512, 512)).unwrap();
+    fs::write(
+        out.join("skyline.png"),
+        rgba_png(&skyline::render(), 480, 40),
+    )
+    .unwrap();
+    fs::write(out.join("byte.png"), rgba_png(&poses, 160, 56 * 5)).unwrap();
     fs::write(out.join("byte.rgba"), poses).unwrap();
     if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         winresource::WindowsResource::new()

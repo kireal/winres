@@ -1,306 +1,379 @@
-WinRes 0.3.1 third-party notices
+WinRes 0.5.0 third-party notices
 Windows target x86_64-pc-windows-msvc
 
-APPLICATION FONTS
-  Geist-Medium.ttf  OFL-1.1  [001]
-  Jersey10-Regular.ttf  OFL-1.1  [002]
-  JetBrainsMono-Medium.ttf  OFL-1.1  [003]
+SHARED MONITOR CODE AND OPTIONAL REMOTE COLLECTORS
+  MacRes and WinRes, MIT  [001]
+  https://github.com/kireal/macres/tree/67c4885e7ed80cba4a3860ead58181ebcd793e34
+  The universal MacResSampler matches MacRes v0.5.0.
+  https://github.com/kireal/macres/releases/tag/v0.5.0
+  Local history uses the SQLite amalgamation included with libsqlite3-sys.
+  SQLite is in the public domain. https://sqlite.org/copyright.html
 
-RUST PACKAGES (130)
+APPLICATION FONTS
+  Geist-Medium.ttf  OFL-1.1  [002]
+  Jersey10-Regular.ttf  OFL-1.1  [003]
+  JetBrainsMono-Medium.ttf  OFL-1.1  [004]
+
+RUST PACKAGES (153)
 Headings give the Cargo license expression. OR marks alternatives and AND combines terms.
 Each row identifies the applicable license choice and references the numbered texts below.
 Build dependencies include procedural macros. Additional notices follow their package.
 Shared Apache-2.0 and BSL-1.0 texts come from self_cell and error-code respectively.
 
 (MIT OR Apache-2.0) AND OFL-1.1 AND Ubuntu-font-1.0
-  epaint_default_fonts 0.38.1  (runtime)  Apache-2.0 AND OFL-1.1 AND Ubuntu-font-1.0  [004] [025] [026]
+  epaint_default_fonts 0.38.1  (runtime)  Apache-2.0 AND OFL-1.1 AND Ubuntu-font-1.0  [005] [030] [031]
     Emil Ernerfeldt
-    Hack, DejaVu and Bitstream Vera  [027]
-    egui-icons, a subset of emoji-icon-font  [028]
-    Ubuntu Light  Copyright 2011 Canonical Ltd.  Licensed under the Ubuntu Font Licence 1.0  [026]
-    Noto Emoji (optional)  Copyright 2013 Google Inc. All Rights Reserved.  [025]
+    Hack, DejaVu and Bitstream Vera  [032]
+    egui-icons, a subset of emoji-icon-font  [033]
+    Ubuntu Light  Copyright 2011 Canonical Ltd.  Licensed under the Ubuntu Font Licence 1.0  [031]
+    Noto Emoji (optional)  Copyright 2013 Google Inc. All Rights Reserved.  [030]
 
 (MIT OR Apache-2.0) AND Unicode-3.0
-  unicode-ident 1.0.27  (build)  MIT AND Unicode-3.0  [006] [065]
+  unicode-ident 1.0.27  (build)  MIT AND Unicode-3.0  [007] [078]
     David Tolnay
-  unicode-properties 0.1.5  (runtime)  MIT AND Unicode-3.0  [066] [067]
+  unicode-properties 0.1.5  (runtime)  MIT AND Unicode-3.0  [079] [080]
     Charles Lew, Manish Goregaokar
-    COPYRIGHT  [068]
+    COPYRIGHT  [081]
 
 0BSD OR MIT OR Apache-2.0
-  adler2 2.0.1  (runtime + build)  MIT  [006]
+  adler2 2.0.1  (runtime + build)  MIT  [007]
     Jonas Schievink, oyvindln
 
 Apache-2.0
-  gl_generator 0.14.0  (build)  Apache-2.0  [004]
+  gl_generator 0.14.0  (build)  Apache-2.0  [005]
     Brendan Zabarauskas, Corey Richardson, Arseny Kapoulkine
     Copyright 2015-2016 Brendan Zabarauskas and the gl-rs developers
-  glutin 0.32.3  (runtime)  Apache-2.0  [039]
+  glutin 0.32.3  (runtime)  Apache-2.0  [048]
     Kirill Chibisov
-  glutin_egl_sys 0.7.1  (runtime)  Apache-2.0  [039]
+  glutin_egl_sys 0.7.1  (runtime)  Apache-2.0  [048]
     Kirill Chibisov
-  glutin_wgl_sys 0.6.1  (runtime)  Apache-2.0  [039]
+  glutin_wgl_sys 0.6.1  (runtime)  Apache-2.0  [048]
     Kirill Chibisov
-  khronos_api 3.1.0  (build)  Apache-2.0  [004]
+  khronos_api 3.1.0  (build)  Apache-2.0  [005]
     Brendan Zabarauskas, Corey Richardson, Arseny Kapoulkine, Pierre Krieger
     Copyright 2015 Brendan Zabarauskas and the gl-rs developers
     WGL registry  Copyright (c) 2013-2018 The Khronos Group Inc.
-    EGL registry  [044]
-  unicode-general-category 1.1.0  (runtime)  Apache-2.0  [064]
+    EGL registry  [053]
+  unicode-general-category 1.1.0  (runtime)  Apache-2.0  [077]
     YesLogic Pty. Ltd.
-  winit 0.30.13  (runtime)  Apache-2.0  [022]
+  winit 0.30.13  (runtime)  Apache-2.0  [027]
     The winit contributors, Pierre Krieger
 
 Apache-2.0 AND MIT
-  dpi 0.1.2  (runtime)  Apache-2.0 AND MIT  [022] [023]
+  dpi 0.1.2  (runtime)  Apache-2.0 AND MIT  [027] [028]
 
 Apache-2.0 OR GPL-2.0-only
-  self_cell 1.3.0  (runtime)  Apache-2.0  [004]
+  self_cell 1.3.0  (runtime)  Apache-2.0  [005]
     Lukas Bergdoll
 
 Apache-2.0 OR MIT
-  autocfg 1.5.2  (build)  MIT  [010]
+  autocfg 1.5.2  (build)  MIT  [011]
     Josh Stone
-  color 0.3.3  (runtime)  MIT  [018]
-  fearless_simd 1.4.0  (runtime)  MIT  [033]
+  color 0.3.3  (runtime)  MIT  [020]
+  fearless_simd 1.4.0  (runtime)  MIT  [040]
     Raph Levien
-  fearless_simd_macros 0.1.0  (build)  MIT  [034]
+  fearless_simd_macros 0.1.0  (build)  MIT  [041]
     Sergey "Shnatsel" Davidoff
-  glifo 0.5.0  (runtime)  MIT  [038]
-  kurbo 0.13.2  (runtime)  MIT  [033]
-  linebender_resource_handle 0.1.1  (runtime)  MIT  [018]
-    AUTHORS  [046]
-  nohash-hasher 0.2.0  (runtime)  MIT  [051]
+  glifo 0.5.0  (runtime)  MIT  [047]
+  kurbo 0.13.2  (runtime)  MIT  [040]
+  linebender_resource_handle 0.1.1  (runtime)  MIT  [020]
+    AUTHORS  [056]
+  nohash-hasher 0.2.0  (runtime)  MIT  [061]
     Parity Technologies
-  peniko 0.6.1  (runtime)  MIT  [033]
-  pin-project-lite 0.2.19  (runtime)  MIT  [006]
-  uuid 1.30.0  (runtime)  MIT  [069]
-  vello_common 0.4.0  (runtime)  MIT  [070]
-  vello_cpu 0.4.0  (runtime)  MIT  [070]
+  peniko 0.6.1  (runtime)  MIT  [040]
+  pin-project-lite 0.2.19  (runtime)  MIT  [007]
+  uuid 1.30.0  (runtime)  MIT  [082]
+  vello_common 0.4.0  (runtime)  MIT  [084]
+  vello_cpu 0.4.0  (runtime)  MIT  [084]
 
 BSD-2-Clause OR Apache-2.0 OR MIT
-  zerocopy 0.8.66  (runtime)  MIT  [078]
-  zerocopy-derive 0.8.66  (build)  MIT  [078]
+  zerocopy 0.8.66  (runtime)  MIT  [092]
+  zerocopy-derive 0.8.66  (build)  MIT  [092]
 
 BSD-3-Clause OR Apache-2.0
-  moxcms 0.8.2  (runtime)  Apache-2.0  [050]
+  moxcms 0.8.2  (runtime)  Apache-2.0  [060]
     Radzivon Bartoshyk
-  pxfm 0.2.4  (runtime)  Apache-2.0  [050]
+  pxfm 0.2.4  (runtime)  Apache-2.0  [060]
     Radzivon Bartoshyk
 
 BSL-1.0
-  clipboard-win 5.5.1  (runtime)  BSL-1.0  [017]
+  clipboard-win 5.5.1  (runtime)  BSL-1.0  [019]
     Douman
-  error-code 3.4.0  (runtime)  BSL-1.0  [017]
+  error-code 3.4.0  (runtime)  BSL-1.0  [019]
     Douman
 
 ISC
-  libloading 0.8.9  (runtime)  ISC  [045]
+  libloading 0.8.9  (runtime)  ISC  [054]
     Simonas Kazlauskas
 
 MIT
-  cfg_aliases 0.2.2  (build)  MIT  [015]
+  cfg_aliases 0.2.2  (build)  MIT  [017]
     Zicklag
-    NOTICES.md  [016]
-  fax 0.2.7  (runtime)  MIT  [031]
+    NOTICES.md  [018]
+  fax 0.2.7  (runtime)  MIT  [038]
     Sebastian K
-  glutin-winit 0.5.0  (runtime)  MIT  [040]
+  generic-array 0.14.7  (runtime)  MIT  [045]
+    Bartłomiej Kamiński, Aaron Trent
+  glutin-winit 0.5.0  (runtime)  MIT  [049]
     Kirill Chibisov
-  harfrust 0.15.0  (runtime)  MIT  [042]
-  simd-adler32 0.3.10  (runtime + build)  MIT  [056]
+  harfrust 0.15.0  (runtime)  MIT  [051]
+  libsqlite3-sys 0.41.0  (runtime)  MIT  [055]
+    The rusqlite developers
+  rusqlite 0.44.0  (runtime)  MIT  [055]
+    The rusqlite developers
+  simd-adler32 0.3.10  (runtime + build)  MIT  [068]
     Marvin Countryman
-  synstructure 0.14.0  (build)  MIT  [060]
+  synstructure 0.14.0  (build)  MIT  [072]
     Nika Layzell
-  tiff 0.11.3  (runtime)  MIT  [061]
+  tiff 0.11.3  (runtime)  MIT  [073]
     The image-rs Developers
-  tracing 0.1.45  (runtime)  MIT  [062]
+  tracing 0.1.45  (runtime)  MIT  [074]
     Eliza Weisman, Tokio Contributors
-  tracing-core 0.1.37  (runtime)  MIT  [062]
+  tracing-core 0.1.37  (runtime)  MIT  [074]
     Tokio Contributors
-    spin  [063]
-  winresource 0.1.34  (build)  MIT  [075]
+    spin  [075]
+  winresource 0.1.34  (build)  MIT  [089]
     Max Resch
-  xml-rs 0.8.29  (build)  MIT  [076]
+  xml-rs 0.8.29  (build)  MIT  [090]
     Vladimir Matveev
+  zmij 1.0.23  (runtime)  MIT  [007]
+    David Tolnay
 
 MIT OR Apache-2.0
-  accesskit 0.25.2  (runtime)  Apache-2.0  [004]
+  accesskit 0.25.2  (runtime)  Apache-2.0  [005]
     The AccessKit contributors
     Copyright 2021 The AccessKit Authors. All rights reserved.
     Copyright 2018 The Chromium Authors. All rights reserved.
     Copyright 2023 The AccessKit Authors. All rights reserved.
     Copyright 2018 The kurbo Authors.
-    Chromium accessibility code  [005]
-  ahash 0.8.17  (runtime)  MIT  [007]
+    Chromium accessibility code  [006]
+  ahash 0.8.17  (runtime)  MIT  [008]
     Tom Kaitchuck
-  arboard 3.7.0  (runtime)  MIT  [008]
-  arrayvec 0.7.9  (runtime)  MIT  [009]
+  arboard 3.7.0  (runtime)  MIT  [009]
+  arrayvec 0.7.9  (runtime)  MIT  [010]
     bluss
-  bitflags 2.13.2  (runtime + build)  MIT  [011]
+  bitflags 2.13.2  (runtime + build)  MIT  [012]
     The Rust Project Developers
-  cfg-if 1.0.5  (runtime + build)  MIT  [014]
+  block-buffer 0.10.4  (runtime)  MIT  [013]
+    RustCrypto Developers
+  cc 1.16.0  (build)  MIT  [016]
+  cfg-if 1.0.5  (runtime + build)  MIT  [016]
     Alex Crichton
-  crc32fast 1.5.6  (runtime + build)  MIT  [019]
+  cpufeatures 0.2.17  (runtime)  MIT  [021]
+    RustCrypto Developers
+  crc32fast 1.5.6  (runtime + build)  MIT  [022]
     Sam Rijs, Alex Crichton
-  document-features 0.2.12  (build)  MIT  [021]
+  crypto-common 0.1.7  (runtime)  MIT  [023]
+    RustCrypto Developers
+  digest 0.10.7  (runtime)  MIT  [025]
+    RustCrypto Developers
+  document-features 0.2.12  (build)  MIT  [026]
     Slint Developers
-  ecolor 0.38.1  (runtime)  Apache-2.0  [004]
+  ecolor 0.38.1  (runtime)  Apache-2.0  [005]
     Emil Ernerfeldt, Andreas Reich
-  eframe 0.38.1  (runtime)  Apache-2.0  [004]
+  eframe 0.38.1  (runtime)  Apache-2.0  [005]
     Emil Ernerfeldt
-  egui 0.38.1  (runtime)  Apache-2.0  [004]
+  egui 0.38.1  (runtime)  Apache-2.0  [005]
     Emil Ernerfeldt
-  egui-winit 0.38.1  (runtime)  Apache-2.0  [004]
+  egui-winit 0.38.1  (runtime)  Apache-2.0  [005]
     Emil Ernerfeldt
-  egui_glow 0.38.1  (runtime)  Apache-2.0  [004]
+  egui_glow 0.38.1  (runtime)  Apache-2.0  [005]
     Emil Ernerfeldt
-  either 1.19.0  (runtime)  MIT  [024]
-  emath 0.38.1  (runtime)  Apache-2.0  [004]
+  either 1.19.0  (runtime)  MIT  [029]
+  emath 0.38.1  (runtime)  Apache-2.0  [005]
     Emil Ernerfeldt
-  epaint 0.38.1  (runtime)  Apache-2.0  [004]
+  epaint 0.38.1  (runtime)  Apache-2.0  [005]
     Emil Ernerfeldt
-  euclid 0.22.14  (runtime)  MIT  [029]
+  euclid 0.22.14  (runtime)  MIT  [034]
     The Servo Project Developers
-    COPYRIGHT  [030]
-  fdeflate 0.3.7  (runtime + build)  MIT  [032]
+    COPYRIGHT  [035]
+  fallible-iterator 0.3.0  (runtime)  MIT  [036]
+    Steven Fackler
+  fallible-streaming-iterator 0.1.9  (runtime)  MIT  [037]
+    Steven Fackler
+  fdeflate 0.3.7  (runtime + build)  MIT  [039]
     The image-rs Developers
-  flate2 1.1.11  (runtime + build)  MIT  [035]
+  find-msvc-tools 0.1.18  (build)  MIT  [016]
+  flate2 1.1.11  (runtime + build)  MIT  [042]
     Alex Crichton, Josh Triplett
-  font-types 0.12.7  (runtime)  MIT  [037]
-  guillotiere 0.7.0  (runtime)  MIT  [041]
+  font-types 0.12.7  (runtime)  MIT  [044]
+  getrandom 0.4.4  (build)  MIT  [046]
+    The Rand Project Developers
+  guillotiere 0.7.0  (runtime)  MIT  [050]
     Nicolas Silva
-  half 2.7.1  (runtime)  MIT  [018]
+  half 2.7.1  (runtime)  MIT  [020]
     Kathryn Long
-  hashbrown 0.17.2  (runtime)  MIT  [043]
-  image 0.25.10  (runtime)  MIT  [032]
+  hashbrown 0.17.2  (runtime)  MIT  [052]
+  image 0.25.10  (runtime)  MIT  [039]
     The image-rs Developers
-  itertools 0.15.0  (runtime)  MIT  [024]
+  itertools 0.15.0  (runtime)  MIT  [029]
     bluss
-  litrs 1.1.0  (build)  MIT  [047]
+  itoa 1.0.19  (runtime)  MIT  [007]
+    David Tolnay
+  jobserver 0.1.36  (build)  MIT  [016]
+    Alex Crichton
+  litrs 1.1.0  (build)  MIT  [057]
     Lukas Kalbertodt
-  lock_api 0.4.14  (runtime)  MIT  [048]
+  lock_api 0.4.14  (runtime)  MIT  [058]
     Amanieu d'Antras
-  log 0.4.35  (runtime + build)  MIT  [011]
+  log 0.4.35  (runtime + build)  MIT  [012]
     The Rust Project Developers
-  num-traits 0.2.19  (runtime)  MIT  [011]
+  num-traits 0.2.19  (runtime)  MIT  [012]
     The Rust Project Developers
-  once_cell 1.21.4  (runtime)  MIT  [006]
+  once_cell 1.21.4  (runtime)  MIT  [007]
     Aleksey Kladov
-  parking_lot 0.12.5  (runtime)  MIT  [048]
+  parking_lot 0.12.5  (runtime)  MIT  [058]
     Amanieu d'Antras
-  parking_lot_core 0.9.12  (runtime)  MIT  [048]
+  parking_lot_core 0.9.12  (runtime)  MIT  [058]
     Amanieu d'Antras
-  png 0.18.1  (runtime + build)  MIT  [052]
+  pkg-config 0.3.34  (build)  MIT  [016]
+    Alex Crichton
+  png 0.18.1  (runtime + build)  MIT  [062]
     The image-rs Developers
-  polycool 0.4.0  (runtime)  MIT  [033]
-  proc-macro2 1.0.112  (build)  MIT  [006]
+  polycool 0.4.0  (runtime)  MIT  [040]
+  proc-macro2 1.0.112  (build)  MIT  [007]
     David Tolnay, Alex Crichton
-  profiling 1.0.18  (runtime)  Apache-2.0  [004]
+  profiling 1.0.18  (runtime)  Apache-2.0  [005]
     Philip Degarmo
-  quick-error 2.0.1  (runtime)  MIT  [053]
+  quick-error 2.0.1  (runtime)  MIT  [063]
     Paul Colomiets, Colin Kiegel
-  quote 1.0.47  (build)  MIT  [006]
+  quote 1.0.47  (build)  MIT  [007]
     David Tolnay
-  read-fonts 0.46.0  (runtime)  MIT  [037]
-  scopeguard 1.2.0  (runtime)  MIT  [055]
+  read-fonts 0.46.0  (runtime)  MIT  [044]
+  scopeguard 1.2.0  (runtime)  MIT  [065]
     bluss
-  serde 1.0.230  (runtime)  MIT  [006]
+  serde 1.0.230  (runtime)  MIT  [007]
     Erick Tryzelaar, David Tolnay
-  serde_core 1.0.230  (runtime)  MIT  [006]
+  serde_core 1.0.230  (runtime)  MIT  [007]
     Erick Tryzelaar, David Tolnay
-  skrifa 0.49.0  (runtime)  MIT  [037]
-  smallvec 1.16.7  (runtime)  MIT  [057]
+  serde_derive 1.0.230  (build)  MIT  [007]
+    Erick Tryzelaar, David Tolnay
+  serde_json 1.0.157  (runtime)  MIT  [007]
+  sha2 0.10.9  (runtime)  MIT  [066]
+    RustCrypto Developers
+  shlex 2.0.1  (build)  MIT  [067]
+    comex, Fenhl, Adrian Taylor, Alex Touchet, Daniel Parks, Garrett Berg
+  skrifa 0.49.0  (runtime)  MIT  [044]
+  smallvec 1.16.7  (runtime)  MIT  [069]
     The Servo Project Developers
-  smol_str 0.2.2  (runtime)  MIT  [006]
+  smol_str 0.2.2  (runtime)  MIT  [007]
     Aleksey Kladov
-  stable_deref_trait 1.2.1  (runtime)  MIT  [058]
+  stable_deref_trait 1.2.1  (runtime)  MIT  [070]
     Robert Grosse
-  static_assertions 1.1.0  (runtime)  MIT  [059]
+  static_assertions 1.1.0  (runtime)  MIT  [071]
     Nikolai Vazquez
-  syn 2.0.119  (build)  MIT  [006]
+  syn 2.0.119  (build)  MIT  [007]
     David Tolnay
-  syn 3.0.10  (build)  MIT  [006]
+  syn 3.0.10  (build)  MIT  [007]
     David Tolnay
-  thiserror 2.0.24  (runtime)  MIT  [006]
+  thiserror 2.0.24  (runtime)  MIT  [007]
     David Tolnay
-  thiserror-impl 2.0.24  (build)  MIT  [006]
+  thiserror-impl 2.0.24  (build)  MIT  [007]
     David Tolnay
-  unicode-segmentation 1.14.0  (runtime)  MIT  [066]
+  typenum 1.20.1  (runtime)  MIT  [076]
+  unicode-segmentation 1.14.0  (runtime)  MIT  [079]
     kwantam, Manish Goregaokar
-    COPYRIGHT  [068]
-  version_check 0.9.5  (build)  MIT  [071]
+    COPYRIGHT  [081]
+  vcpkg 0.2.15  (build)  MIT  [083]
+    Jim McGrath
+  version_check 0.9.5  (build)  MIT  [085]
     Sergio Benitez
-  web-time 1.1.0  (runtime)  MIT  [072]
-  weezl 0.1.12  (runtime)  MIT  [073]
+  web-time 1.1.0  (runtime)  MIT  [086]
+  weezl 0.1.12  (runtime)  MIT  [087]
     The image-rs Developers
-  windows 0.62.2  (runtime)  MIT  [074]
-  windows-collections 0.3.2  (runtime)  MIT  [074]
-  windows-core 0.62.2  (runtime)  MIT  [074]
-  windows-future 0.3.2  (runtime)  MIT  [074]
-  windows-implement 0.60.2  (build)  MIT  [074]
-  windows-interface 0.59.3  (build)  MIT  [074]
-  windows-link 0.2.1  (runtime)  MIT  [074]
-  windows-numerics 0.3.1  (runtime)  MIT  [074]
-  windows-result 0.4.1  (runtime)  MIT  [074]
-  windows-strings 0.5.1  (runtime)  MIT  [074]
-  windows-sys 0.52.0  (runtime)  MIT  [074]
+  windows 0.62.2  (runtime)  MIT  [088]
+  windows-collections 0.3.2  (runtime)  MIT  [088]
+  windows-core 0.62.2  (runtime)  MIT  [088]
+  windows-future 0.3.2  (runtime)  MIT  [088]
+  windows-implement 0.60.2  (build)  MIT  [088]
+  windows-interface 0.59.3  (build)  MIT  [088]
+  windows-link 0.2.1  (runtime)  MIT  [088]
+  windows-numerics 0.3.1  (runtime)  MIT  [088]
+  windows-result 0.4.1  (runtime)  MIT  [088]
+  windows-strings 0.5.1  (runtime)  MIT  [088]
+  windows-sys 0.52.0  (runtime)  MIT  [088]
     Microsoft
-  windows-sys 0.61.2  (runtime)  MIT  [074]
-  windows-targets 0.52.6  (runtime)  MIT  [074]
+  windows-sys 0.61.2  (runtime)  MIT  [088]
+  windows-targets 0.52.6  (runtime)  MIT  [088]
     Microsoft
-  windows-threading 0.2.1  (runtime)  MIT  [074]
-  windows_x86_64_msvc 0.52.6  (runtime)  MIT  [074]
+  windows-threading 0.2.1  (runtime)  MIT  [088]
+  windows_x86_64_msvc 0.52.6  (runtime)  MIT  [088]
     Microsoft
 
 MIT OR Apache-2.0 OR Zlib
-  cursor-icon 1.2.0  (runtime)  MIT  [020]
+  cursor-icon 1.2.0  (runtime)  MIT  [024]
     Kirill Chibisov
-  glow 0.17.0  (runtime)  MIT  [006]
+  glow 0.17.0  (runtime)  MIT  [007]
     Joshua Groves, Dzmitry Malyshau
-  raw-window-handle 0.6.2  (runtime)  MIT  [054]
+  raw-window-handle 0.6.2  (runtime)  MIT  [064]
     Osspial
-  zune-core 0.5.6  (runtime)  MIT  [080]
-  zune-jpeg 0.5.19  (runtime)  MIT  [080]
+  zune-core 0.5.6  (runtime)  MIT  [094]
+  zune-jpeg 0.5.19  (runtime)  MIT  [094]
     caleb
 
 MIT OR Zlib OR Apache-2.0
-  miniz_oxide 0.8.9  (runtime + build)  MIT  [049]
+  miniz_oxide 0.8.9  (runtime + build)  MIT  [059]
     Frommi, oyvindln, Rich Geldreich richgel99@gmail.com
-  miniz_oxide 0.9.1  (runtime + build)  MIT  [049]
+  miniz_oxide 0.9.1  (runtime + build)  MIT  [059]
     Frommi, oyvindln, Rich Geldreich richgel99@gmail.com
 
 Unicode-3.0
-  yoke 0.8.4  (runtime)  Unicode-3.0  [077]
+  yoke 0.8.4  (runtime)  Unicode-3.0  [091]
     Manish Goregaokar
-  yoke-derive 0.8.4  (build)  Unicode-3.0  [077]
+  yoke-derive 0.8.4  (build)  Unicode-3.0  [091]
     Manish Goregaokar
-  zerofrom 0.1.8  (runtime)  Unicode-3.0  [077]
+  zerofrom 0.1.8  (runtime)  Unicode-3.0  [091]
     The ICU4X Project Developers
-  zerofrom-derive 0.1.8  (build)  Unicode-3.0  [077]
+  zerofrom-derive 0.1.8  (build)  Unicode-3.0  [091]
     Manish Goregaokar
 
 Unlicense OR MIT
-  byteorder-lite 0.1.0  (runtime)  MIT  [013]
+  byteorder-lite 0.1.0  (runtime)  MIT  [015]
+  memchr 2.8.4  (runtime)  MIT  [015]
+    Andrew Gallant, bluss
 
 Zlib
-  foldhash 0.2.0  (runtime)  Zlib  [036]
+  foldhash 0.2.0  (runtime)  Zlib  [043]
     Orson Peters
-  zlib-rs 0.6.10  (runtime + build)  Zlib  [079]
+  zlib-rs 0.6.10  (runtime + build)  Zlib  [093]
 
 Zlib OR Apache-2.0 OR MIT
-  bytemuck 1.25.2  (runtime)  MIT  [012]
+  bytemuck 1.25.2  (runtime)  MIT  [014]
     Lokathor
-  bytemuck_derive 1.12.1  (build)  MIT  [012]
+  bytemuck_derive 1.12.1  (build)  MIT  [014]
     Lokathor
 
 RUST STANDARD LIBRARY
-  The Rust Project Contributors  MIT  [081]
+  The Rust Project Contributors  MIT  [095]
   Full standard library credits accompany the portable ZIP when supplied by the toolchain.
   https://github.com/rust-lang/rust/blob/main/LICENSE-MIT
 
-LICENSES AND NOTICES (81)
+LICENSES AND NOTICES (95)
 
 [001] ------------------------------------------------------------------
+MIT License
+
+Copyright (c) 2026 kireal and WinRes contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+[002] ------------------------------------------------------------------
 Copyright (c) 2023 Vercel, in collaboration with basement.studio
 
 This Font Software is licensed under the SIL Open Font License, Version 1.1.
@@ -394,7 +467,7 @@ DAMAGES, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
 FROM, OUT OF THE USE OR INABILITY TO USE THE FONT SOFTWARE OR FROM
 OTHER DEALINGS IN THE FONT SOFTWARE.
 
-[002] ------------------------------------------------------------------
+[003] ------------------------------------------------------------------
 Copyright 2023 The Soft Type Project Authors (https://github.com/scfried/soft-type-jersey)
 
 This Font Software is licensed under the SIL Open Font License, Version 1.1.
@@ -489,7 +562,7 @@ DAMAGES, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
 FROM, OUT OF THE USE OR INABILITY TO USE THE FONT SOFTWARE OR FROM
 OTHER DEALINGS IN THE FONT SOFTWARE.
 
-[003] ------------------------------------------------------------------
+[004] ------------------------------------------------------------------
 Copyright 2020 The JetBrains Mono Project Authors (https://github.com/JetBrains/JetBrainsMono)
 
 This Font Software is licensed under the SIL Open Font License, Version 1.1.
@@ -584,7 +657,7 @@ DAMAGES, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
 FROM, OUT OF THE USE OR INABILITY TO USE THE FONT SOFTWARE OR FROM
 OTHER DEALINGS IN THE FONT SOFTWARE.
 
-[004] ------------------------------------------------------------------
+[005] ------------------------------------------------------------------
                                  Apache License
                            Version 2.0, January 2004
                         http://www.apache.org/licenses/
@@ -787,7 +860,7 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
    See the License for the specific language governing permissions and
    limitations under the License.
 
-[005] ------------------------------------------------------------------
+[006] ------------------------------------------------------------------
 // Copyright 2015 The Chromium Authors. All rights reserved.
 //
 // Redistribution and use in source and binary forms, with or without
@@ -816,7 +889,7 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
 // (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-[006] ------------------------------------------------------------------
+[007] ------------------------------------------------------------------
 Permission is hereby granted, free of charge, to any
 person obtaining a copy of this software and associated
 documentation files (the "Software"), to deal in the
@@ -841,7 +914,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
-[007] ------------------------------------------------------------------
+[008] ------------------------------------------------------------------
 Copyright (c) 2018 Tom Kaitchuck
 
 Permission is hereby granted, free of charge, to any
@@ -868,7 +941,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
-[008] ------------------------------------------------------------------
+[009] ------------------------------------------------------------------
 MIT License
 
 Copyright (c) 2022 The Arboard contributors
@@ -891,7 +964,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-[009] ------------------------------------------------------------------
+[010] ------------------------------------------------------------------
 Copyright (c) Ulrik Sverdrup "bluss" 2015-2023
 
 Permission is hereby granted, free of charge, to any
@@ -918,7 +991,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
-[010] ------------------------------------------------------------------
+[011] ------------------------------------------------------------------
 Copyright (c) 2018 Josh Stone
 
 Permission is hereby granted, free of charge, to any
@@ -945,7 +1018,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
-[011] ------------------------------------------------------------------
+[012] ------------------------------------------------------------------
 Copyright (c) 2014 The Rust Project Developers
 
 Permission is hereby granted, free of charge, to any
@@ -972,7 +1045,34 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
-[012] ------------------------------------------------------------------
+[013] ------------------------------------------------------------------
+Copyright (c) 2018-2019 The RustCrypto Project Developers
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
+[014] ------------------------------------------------------------------
 MIT License
 
 Copyright (c) 2019 Daniel "Lokathor" Gee.
@@ -983,7 +1083,7 @@ The above copyright notice and this permission notice (including the next paragr
 
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
-[013] ------------------------------------------------------------------
+[015] ------------------------------------------------------------------
 The MIT License (MIT)
 
 Copyright (c) 2015 Andrew Gallant
@@ -1006,7 +1106,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
-[014] ------------------------------------------------------------------
+[016] ------------------------------------------------------------------
 Copyright (c) 2014 Alex Crichton
 
 Permission is hereby granted, free of charge, to any
@@ -1033,7 +1133,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
-[015] ------------------------------------------------------------------
+[017] ------------------------------------------------------------------
 MIT License
 
 Copyright (c) 2020 Katharos Technology
@@ -1044,7 +1144,7 @@ The above copyright notice and this permission notice shall be included in all c
 
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
-[016] ------------------------------------------------------------------
+[018] ------------------------------------------------------------------
 # 3rd Party Notices
 
 The `cfg_aliases!` macro uses a lot of the code from [`tectonic_cfg_support::target_cfg!`] macro which is under the following license:
@@ -1072,7 +1172,7 @@ The `cfg_aliases!` macro uses a lot of the code from [`tectonic_cfg_support::tar
     SOFTWARE.
 ---
 
-[017] ------------------------------------------------------------------
+[019] ------------------------------------------------------------------
 Boost Software License - Version 1.0 - August 17th, 2003
 
 Permission is hereby granted, free of charge, to any person or organization
@@ -1097,7 +1197,7 @@ FOR ANY DAMAGES OR OTHER LIABILITY, WHETHER IN CONTRACT, TORT OR OTHERWISE,
 ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
-[018] ------------------------------------------------------------------
+[020] ------------------------------------------------------------------
 MIT License
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
@@ -1118,7 +1218,34 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-[019] ------------------------------------------------------------------
+[021] ------------------------------------------------------------------
+Copyright (c) 2020-2025 The RustCrypto Project Developers
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
+[022] ------------------------------------------------------------------
 MIT License
 
 Copyright (c) 2018 Sam Rijs, Alex Crichton and contributors
@@ -1141,7 +1268,34 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-[020] ------------------------------------------------------------------
+[023] ------------------------------------------------------------------
+Copyright (c) 2021 RustCrypto Developers
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
+[024] ------------------------------------------------------------------
 Copyright (c) 2023 Kirill Chibisov
 
 Permission is hereby granted, free of charge, to any person obtaining a copy of
@@ -1162,7 +1316,34 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-[021] ------------------------------------------------------------------
+[025] ------------------------------------------------------------------
+Copyright (c) 2017 Artyom Pavlov
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
+[026] ------------------------------------------------------------------
 Copyright (c) 2020 Olivier Goffart <ogoffart@sixtyfps.io>
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
@@ -1183,7 +1364,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-[022] ------------------------------------------------------------------
+[027] ------------------------------------------------------------------
 Apache License
                            Version 2.0, January 2004
                         http://www.apache.org/licenses/
@@ -1386,7 +1567,7 @@ Apache License
    See the License for the specific language governing permissions and
    limitations under the License.
 
-[023] ------------------------------------------------------------------
+[028] ------------------------------------------------------------------
 rust-lang/libm as a whole is available for use under the MIT license:
 
 ------------------------------------------------------------------------------
@@ -1439,7 +1620,7 @@ and labelled as such in comments in the individual source files. All
 have been licensed under extremely permissive terms.
 ------------------------------------------------------------------------------
 
-[024] ------------------------------------------------------------------
+[029] ------------------------------------------------------------------
 Copyright (c) 2015
 
 Permission is hereby granted, free of charge, to any
@@ -1466,7 +1647,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
-[025] ------------------------------------------------------------------
+[030] ------------------------------------------------------------------
 This Font Software is licensed under the SIL Open Font License,
 Version 1.1.
 
@@ -1560,7 +1741,7 @@ DAMAGES, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
 FROM, OUT OF THE USE OR INABILITY TO USE THE FONT SOFTWARE OR FROM
 OTHER DEALINGS IN THE FONT SOFTWARE.
 
-[026] ------------------------------------------------------------------
+[031] ------------------------------------------------------------------
 -------------------------------
 UBUNTU FONT LICENCE Version 1.0
 -------------------------------
@@ -1658,7 +1839,7 @@ DAMAGES, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
 FROM, OUT OF THE USE OR INABILITY TO USE THE FONT SOFTWARE OR FROM OTHER
 DEALINGS IN THE FONT SOFTWARE.
 
-[027] ------------------------------------------------------------------
+[032] ------------------------------------------------------------------
 The work in the Hack project is Copyright 2018 Source Foundry Authors and licensed under the MIT License
 
 The work in the DejaVu project was committed to the public domain.
@@ -1691,7 +1872,7 @@ THE FONT SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR 
 
 Except as contained in this notice, the names of Gnome, the Gnome Foundation, and Bitstream Inc., shall not be used in advertising or otherwise to promote the sale, use or other dealings in this Font Software without prior written authorization from the Gnome Foundation or Bitstream Inc., respectively. For further information, contact: fonts at gnome dot org.
 
-[028] ------------------------------------------------------------------
+[033] ------------------------------------------------------------------
 MIT License
 
 Copyright (c) 2014 John Slegers
@@ -1702,7 +1883,7 @@ The above copyright notice and this permission notice shall be included in all c
 
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
-[029] ------------------------------------------------------------------
+[034] ------------------------------------------------------------------
 Copyright (c) 2012-2013 Mozilla Foundation
 
 Permission is hereby granted, free of charge, to any
@@ -1729,14 +1910,56 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
-[030] ------------------------------------------------------------------
+[035] ------------------------------------------------------------------
 Licensed under the Apache License, Version 2.0 <LICENSE-APACHE or
 http://www.apache.org/licenses/LICENSE-2.0> or the MIT license
 <LICENSE-MIT or http://opensource.org/licenses/MIT>, at your
 option. All files in the project carrying such notice may not be
 copied, modified, or distributed except according to those terms.
 
-[031] ------------------------------------------------------------------
+[036] ------------------------------------------------------------------
+Copyright (c) 2015 The rust-openssl-verify Developers
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+[037] ------------------------------------------------------------------
+Copyright (c) 2016 The fallible-streaming-iterator Developers
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+[038] ------------------------------------------------------------------
 Copyright © 2021 The pdf-rs contributers.
 
 Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the “Software”), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
@@ -1745,7 +1968,7 @@ The above copyright notice and this permission notice shall be included in all c
 
 THE SOFTWARE IS PROVIDED “AS IS”, WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
-[032] ------------------------------------------------------------------
+[039] ------------------------------------------------------------------
 MIT License
 
 Permission is hereby granted, free of charge, to any
@@ -1772,7 +1995,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
-[033] ------------------------------------------------------------------
+[040] ------------------------------------------------------------------
 Copyright (c) 2018 Raph Levien
 
 Permission is hereby granted, free of charge, to any
@@ -1799,7 +2022,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
-[034] ------------------------------------------------------------------
+[041] ------------------------------------------------------------------
 Copyright (c) 2026 The Fearless SIMD authors
 
 Permission is hereby granted, free of charge, to any
@@ -1826,7 +2049,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
-[035] ------------------------------------------------------------------
+[042] ------------------------------------------------------------------
 Copyright (c) 2014-2026 Alex Crichton
 
 Permission is hereby granted, free of charge, to any
@@ -1853,7 +2076,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
-[036] ------------------------------------------------------------------
+[043] ------------------------------------------------------------------
 Copyright (c) 2024 Orson Peters
 
 This software is provided 'as-is', without any express or implied warranty. In
@@ -1874,7 +2097,7 @@ the following restrictions:
 
 3. This notice may not be removed or altered from any source distribution.
 
-[037] ------------------------------------------------------------------
+[044] ------------------------------------------------------------------
 Copyright (c) 2019 Fontations Developers
 
 Permission is hereby granted, free of charge, to any
@@ -1901,7 +2124,58 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
-[038] ------------------------------------------------------------------
+[045] ------------------------------------------------------------------
+The MIT License (MIT)
+
+Copyright (c) 2015 Bartłomiej Kamiński
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+[046] ------------------------------------------------------------------
+Copyright (c) 2018-2026 The rust-random Project Developers
+Copyright (c) 2014 The Rust Project Developers
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
+[047] ------------------------------------------------------------------
 Copyright 2025 the Vello Authors
 
 Permission is hereby granted, free of charge, to any
@@ -1928,7 +2202,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
-[039] ------------------------------------------------------------------
+[048] ------------------------------------------------------------------
 Apache License
                            Version 2.0, January 2004
                         http://www.apache.org/licenses/
@@ -2131,7 +2405,7 @@ Apache License
    See the License for the specific language governing permissions and
    limitations under the License.
 
-[040] ------------------------------------------------------------------
+[049] ------------------------------------------------------------------
 Copyright © 2022 Kirill Chibisov
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
@@ -2152,7 +2426,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-[041] ------------------------------------------------------------------
+[050] ------------------------------------------------------------------
 The MIT License (MIT)
 
 Copyright (c) 2019 Nicolas Silva
@@ -2174,7 +2448,7 @@ COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER
 IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
-[042] ------------------------------------------------------------------
+[051] ------------------------------------------------------------------
 The MIT License (MIT)
 
 Copyright (c) HarfBuzz developers
@@ -2198,7 +2472,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-[043] ------------------------------------------------------------------
+[052] ------------------------------------------------------------------
 Copyright (c) 2016 Amanieu d'Antras
 
 Permission is hereby granted, free of charge, to any
@@ -2225,7 +2499,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
-[044] ------------------------------------------------------------------
+[053] ------------------------------------------------------------------
 Copyright (c) 2013-2017 The Khronos Group Inc.
 
     Permission is hereby granted, free of charge, to any person obtaining a
@@ -2247,7 +2521,7 @@ Copyright (c) 2013-2017 The Khronos Group Inc.
     TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
     MATERIALS OR THE USE OR OTHER DEALINGS IN THE MATERIALS.
 
-[045] ------------------------------------------------------------------
+[054] ------------------------------------------------------------------
 Copyright © 2015, Simonas Kazlauskas
 
 Permission to use, copy, modify, and/or distribute this software for any purpose with or without
@@ -2261,7 +2535,28 @@ WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN ACTION OF 
 NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF
 THIS SOFTWARE.
 
-[046] ------------------------------------------------------------------
+[055] ------------------------------------------------------------------
+Copyright (c) 2014 The rusqlite developers
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+
+[056] ------------------------------------------------------------------
 # This is the list of Raw Resource Handle's significant contributors.
 #
 # This does not necessarily list everyone who has contributed code,
@@ -2271,7 +2566,7 @@ THIS SOFTWARE.
 Google LLC
 Chad Brokaw
 
-[047] ------------------------------------------------------------------
+[057] ------------------------------------------------------------------
 Copyright (c) 2020 Project Developers
 
 Permission is hereby granted, free of charge, to any
@@ -2298,7 +2593,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
-[048] ------------------------------------------------------------------
+[058] ------------------------------------------------------------------
 Copyright (c) 2016 The Rust Project Developers
 
 Permission is hereby granted, free of charge, to any
@@ -2325,7 +2620,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
-[049] ------------------------------------------------------------------
+[059] ------------------------------------------------------------------
 MIT License
 
 Copyright 2013-2014 RAD Game Tools and Valve Software
@@ -2351,7 +2646,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-[050] ------------------------------------------------------------------
+[060] ------------------------------------------------------------------
                                  Apache License
                            Version 2.0, January 2004
                         http://www.apache.org/licenses/
@@ -2554,7 +2849,7 @@ SOFTWARE.
    See the License for the specific language governing permissions and
    limitations under the License.
 
-[051] ------------------------------------------------------------------
+[061] ------------------------------------------------------------------
 Copyright 2018 Parity Technologies (UK) Ltd.
 
 Permission is hereby granted, free of charge, to any person obtaining a copy of
@@ -2574,7 +2869,7 @@ OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY,
 WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
-[052] ------------------------------------------------------------------
+[062] ------------------------------------------------------------------
 Copyright (c) 2015 nwin
 
 Permission is hereby granted, free of charge, to any
@@ -2601,7 +2896,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
-[053] ------------------------------------------------------------------
+[063] ------------------------------------------------------------------
 Copyright (c) 2015 The quick-error Developers
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
@@ -2622,7 +2917,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-[054] ------------------------------------------------------------------
+[064] ------------------------------------------------------------------
 MIT License
 
 Copyright (c) 2019 Osspial
@@ -2645,7 +2940,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-[055] ------------------------------------------------------------------
+[065] ------------------------------------------------------------------
 Copyright (c) 2016-2019 Ulrik Sverdrup "bluss" and scopeguard developers
 
 Permission is hereby granted, free of charge, to any
@@ -2672,7 +2967,59 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
-[056] ------------------------------------------------------------------
+[066] ------------------------------------------------------------------
+Copyright (c) 2006-2009 Graydon Hoare
+Copyright (c) 2009-2013 Mozilla Foundation
+Copyright (c) 2016 Artyom Pavlov
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
+[067] ------------------------------------------------------------------
+The MIT License (MIT)
+
+Copyright (c) 2015 Nicholas Allegra (comex).
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+
+[068] ------------------------------------------------------------------
 MIT License
 
 Copyright (c) [2021] [Marvin Countryman]
@@ -2695,7 +3042,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-[057] ------------------------------------------------------------------
+[069] ------------------------------------------------------------------
 Copyright (c) 2018 The Servo Project Developers
 
 Permission is hereby granted, free of charge, to any
@@ -2722,7 +3069,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
-[058] ------------------------------------------------------------------
+[070] ------------------------------------------------------------------
 Copyright (c) 2017 Robert Grosse
 
 Permission is hereby granted, free of charge, to any
@@ -2749,7 +3096,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
-[059] ------------------------------------------------------------------
+[071] ------------------------------------------------------------------
 MIT License
 
 Copyright (c) 2017 Nikolai Vazquez
@@ -2772,7 +3119,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-[060] ------------------------------------------------------------------
+[072] ------------------------------------------------------------------
 Copyright 2016 Nika Layzell
 
 Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
@@ -2781,7 +3128,7 @@ The above copyright notice and this permission notice shall be included in all c
 
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
-[061] ------------------------------------------------------------------
+[073] ------------------------------------------------------------------
 MIT License
 
 Copyright (c) 2018 PistonDevelopers
@@ -2804,7 +3151,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-[062] ------------------------------------------------------------------
+[074] ------------------------------------------------------------------
 Copyright (c) 2019 Tokio Contributors
 
 Permission is hereby granted, free of charge, to any
@@ -2831,7 +3178,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
-[063] ------------------------------------------------------------------
+[075] ------------------------------------------------------------------
 The MIT License (MIT)
 
 Copyright (c) 2014 Mathijs van de Nes
@@ -2854,7 +3201,30 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-[064] ------------------------------------------------------------------
+[076] ------------------------------------------------------------------
+The MIT License (MIT)
+
+Copyright (c) 2014 Paho Lurie-Gregg
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+[077] ------------------------------------------------------------------
                                  Apache License
                            Version 2.0, January 2004
                         http://www.apache.org/licenses/
@@ -3057,7 +3427,7 @@ SOFTWARE.
    See the License for the specific language governing permissions and
    limitations under the License.
 
-[065] ------------------------------------------------------------------
+[078] ------------------------------------------------------------------
 UNICODE LICENSE V3
 
 COPYRIGHT AND PERMISSION NOTICE
@@ -3098,7 +3468,7 @@ not be used in advertising or otherwise to promote the sale, use or other
 dealings in these Data Files or Software without prior written
 authorization of the copyright holder.
 
-[066] ------------------------------------------------------------------
+[079] ------------------------------------------------------------------
 Copyright (c) 2015 The Rust Project Developers
 
 Permission is hereby granted, free of charge, to any
@@ -3125,7 +3495,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
-[067] ------------------------------------------------------------------
+[080] ------------------------------------------------------------------
 UNICODE LICENSE V3
 
 COPYRIGHT AND PERMISSION NOTICE
@@ -3166,7 +3536,7 @@ not be used in advertising or otherwise to promote the sale, use or other
 dealings in these Data Files or Software without prior written
 authorization of the copyright holder.
 
-[068] ------------------------------------------------------------------
+[081] ------------------------------------------------------------------
 Licensed under the Apache License, Version 2.0
 <LICENSE-APACHE or
 http://www.apache.org/licenses/LICENSE-2.0> or the MIT
@@ -3175,7 +3545,7 @@ at your option. All files in the project carrying such
 notice may not be copied, modified, or distributed except
 according to those terms.
 
-[069] ------------------------------------------------------------------
+[082] ------------------------------------------------------------------
 Copyright (c) 2014 The Rust Project Developers
 Copyright (c) 2018 Ashley Mannix, Christopher Armstrong, Dylan DPC, Hunar Roop Kahlon
 
@@ -3203,7 +3573,34 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
-[070] ------------------------------------------------------------------
+[083] ------------------------------------------------------------------
+Copyright (c) 2017 Jim McGrath
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
+[084] ------------------------------------------------------------------
 Copyright 2020 the Vello Authors
 
 Permission is hereby granted, free of charge, to any
@@ -3230,7 +3627,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
-[071] ------------------------------------------------------------------
+[085] ------------------------------------------------------------------
 The MIT License (MIT)
 Copyright (c) 2017-2018 Sergio Benitez
 
@@ -3251,7 +3648,7 @@ COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER
 IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
-[072] ------------------------------------------------------------------
+[086] ------------------------------------------------------------------
 MIT License
 
 Copyright (c) 2023 dAxpeDDa
@@ -3274,7 +3671,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-[073] ------------------------------------------------------------------
+[087] ------------------------------------------------------------------
 The MIT License (MIT)
 
 Copyright (c) HeroicKatora 2020
@@ -3297,7 +3694,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-[074] ------------------------------------------------------------------
+[088] ------------------------------------------------------------------
     MIT License
 
     Copyright (c) Microsoft Corporation.
@@ -3320,7 +3717,7 @@ SOFTWARE.
     OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
     SOFTWARE
 
-[075] ------------------------------------------------------------------
+[089] ------------------------------------------------------------------
 Copyright 2016 Max Resch
 
 Permission is hereby granted, free of charge, to any
@@ -3347,7 +3744,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
-[076] ------------------------------------------------------------------
+[090] ------------------------------------------------------------------
 The MIT License (MIT)
 
 Copyright (c) 2014 Vladimir Matveev
@@ -3370,7 +3767,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-[077] ------------------------------------------------------------------
+[091] ------------------------------------------------------------------
 UNICODE LICENSE V3
 
 COPYRIGHT AND PERMISSION NOTICE
@@ -3418,7 +3815,7 @@ SPDX-License-Identifier: Unicode-3.0
 Portions of ICU4X may have been adapted from ICU4C and/or ICU4J.
 ICU 1.8.1 to ICU 57.1 © 1995-2016 International Business Machines Corporation and others.
 
-[078] ------------------------------------------------------------------
+[092] ------------------------------------------------------------------
 Copyright 2023 The Fuchsia Authors
 
 Permission is hereby granted, free of charge, to any
@@ -3445,7 +3842,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
-[079] ------------------------------------------------------------------
+[093] ------------------------------------------------------------------
 (C) 2024 Trifecta Tech Foundation 
 
 This software is provided 'as-is', without any express or implied
@@ -3466,7 +3863,7 @@ freely, subject to the following restrictions:
 
 3. This notice may not be removed or altered from any source distribution.
 
-[080] ------------------------------------------------------------------
+[094] ------------------------------------------------------------------
 MIT License
 
 Copyright (c) zune-image developers
@@ -3489,7 +3886,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-[081] ------------------------------------------------------------------
+[095] ------------------------------------------------------------------
 Copyright (c) The Rust Project Contributors
 
 Permission is hereby granted, free of charge, to any

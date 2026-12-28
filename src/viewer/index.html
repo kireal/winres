@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0c1221">
+  <meta name="apple-mobile-web-app-title" content="WinRes">
+  <title>WinRes</title>
+  <link rel="icon" href="/icon.png">
+  <link rel="apple-touch-icon" href="/icon.png">
+  <link rel="manifest" href="/app.webmanifest">
+  <link rel="stylesheet" href="/viewer.css">
+  <script src="/viewer.js" defer></script>
+</head>
+<body>
+  <header>
+    <strong><img src="/icon.png" width="32" height="32" alt="">WIN<span>RES</span></strong>
+    <output id="status">Connecting</output>
+    <span class="spacer"></span>
+    <small>Read only</small>
+    <button id="scale" type="button" hidden>Full size</button>
+    <button id="mode" type="button" hidden>Mirror</button>
+  </header>
+  <main>
+    <section id="notice">
+      <h1 id="title">Waiting for WinRes</h1>
+      <p id="message">Keep the WinRes window open on your PC.</p>
+      <div id="unlock" hidden>
+        <label for="link">Private viewer link</label>
+        <input id="link" type="password" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="390">
+        <button id="connect" type="button">Connect</button>
+      </div>
+      <noscript>This viewer needs JavaScript to show the dashboard.</noscript>
+    </section>
+    <img id="image" alt="Live view of the WinRes window" draggable="false" hidden>
+    <p id="hint">Pinch to zoom or turn your device sideways.</p>
+    <div id="inspect" hidden>
+      <nav class="tools">
+        <div id="scope" role="group" aria-label="Dashboard">
+          <button type="button" data-scope="local">This PC</button>
+          <button type="button" data-scope="swarm">Swarm</button>
+        </div>
+        <button id="replayToggle" type="button" aria-pressed="false" aria-controls="replay" hidden>Replay</button>
+        <button type="button" id="back" hidden>‹ Swarm</button>
+        <b id="headline"></b>
+        <div id="range" role="group" aria-label="Graph history">
+          <button type="button" data-range="30">30s</button>
+          <button type="button" data-range="60" aria-pressed="true">1m</button>
+          <button type="button" data-range="300">5m</button>
+        </div>
+      </nav>
+      <div id="area">
+        <div id="cards"></div>
+        <section class="panel" id="replay" aria-label="Compare recent Swarm readings" hidden>
+          <div class="row">
+            <h2>SWARM REPLAY</h2>
+            <div id="metric" role="group" aria-label="Compare">
+              <button type="button" data-metric="cpu">CPU</button>
+              <button type="button" data-metric="memory">RAM</button>
+              <button type="button" data-metric="disk">Disk</button>
+              <button type="button" data-metric="network">Net</button>
+            </div>
+          </div>
+          <div class="axis"><span id="replayScale"></span><span id="replayTime"></span></div>
+          <div id="tracks"></div>
+          <div class="track">
+            <span id="replayFrom"></span>
+            <input id="playhead" aria-label="Replay time" type="range" min="0">
+            <button type="button" id="latest">Latest</button>
+          </div>
+        </section>
+        <section class="panel" id="leaders" aria-label="Top processes across Swarm" hidden>
+          <div class="row"><h2>TOP PROCESSES</h2><small id="reporters"></small></div>
+          <div id="ranking"></div>
+        </section>
+        <aside id="byte">
+          <div class="scene" role="img" aria-label="Byte"></div>
+          <div class="bubble">
+            <div class="row"><h2>BYTE</h2><span id="topic">Activity guide</span>
+              <button type="button" id="resume" hidden>Live</button></div>
+            <p id="speech" aria-live="polite"></p>
+            <div id="prompts" class="row">
+              <button type="button" data-answer="recap" aria-pressed="true">Recap</button>
+              <button type="button" data-answer="io">I/O</button>
+              <button type="button" data-answer="apps">Top apps</button>
+            </div>
+          </div>
+        </aside>
+        <div class="panel" id="list">
+          <div class="row">
+            <div id="tabs" role="group" aria-label="Tables">
+              <button type="button" data-tab="processes">Processes</button>
+              <button type="button" data-tab="containers">Containers</button>
+              <button type="button" data-tab="swarm">Swarm</button>
+            </div>
+            <span id="counts"></span>
+          </div>
+          <div class="columns" id="columns"></div>
+          <div id="rows"></div>
+        </div>
+      </div>
+      <footer><span id="foot"></span><span>Inspect a graph or select its title for detail.</span></footer>
+    </div>
+  </main>
+  <template id="card">
+    <article class="panel">
+      <div class="row">
+        <button type="button" class="heading" aria-expanded="false"><span></span><b></b></button>
+        <small></small>
+      </div>
+      <div class="values"><b></b><i></i><b></b></div>
+      <canvas tabindex="0" aria-label="Inspect graph using the left and right arrow keys"></canvas>
+      <div class="axis"><span></span><span></span><span></span></div>
+    </article>
+  </template>
+</body>
+</html>

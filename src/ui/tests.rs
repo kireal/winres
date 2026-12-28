@@ -7,22 +7,25 @@ use crate::telemetry::{
 };
 use eframe::App as _;
 
-fn fixture() -> (egui::Context, App) {
+pub(super) fn fixture() -> (egui::Context, App) {
     fixture_with_still(true)
 }
-
 fn fixture_with_still(still: bool) -> (egui::Context, App) {
+    launch_fixture(still, "")
+}
+
+fn launch_fixture(still: bool, view: &str) -> (egui::Context, App) {
     let ctx = egui::Context::default();
     let opts = Launch {
         size: [1760., 930.],
-        view: String::new(),
+        view: view.into(),
         snapshot: Some("unused".into()),
         after: Duration::from_secs(30),
         still,
         counters_only: true,
         private: false,
     };
-    let mut app = App::initialize(&ctx, opts, |_, _| Ok(Monitor::detached())).unwrap();
+    let mut app = App::initialize(&ctx, opts, |_, _, _| Ok(Monitor::detached())).unwrap();
     app.capture = None;
     app.waiting_since = None;
     app.last_read = Some(Instant::now());
@@ -94,7 +97,7 @@ fn populate(app: &mut App, points: u64) {
     }
 }
 
-fn render(ctx: &Context, app: &mut App, size: Vec2, events: Vec<Event>) -> FullOutput {
+pub(super) fn render(ctx: &Context, app: &mut App, size: Vec2, events: Vec<Event>) -> FullOutput {
     render_at_dpi(ctx, app, size, 1., events)
 }
 
@@ -122,7 +125,34 @@ fn render_at_dpi(
     output
 }
 
-fn key(k: Key) -> Event {
+pub(super) fn click_label(ctx: &Context, app: &mut App, size: Vec2, label: &str) {
+    render(ctx, app, size, vec![]);
+    render(ctx, app, size, vec![]);
+    let out = render(ctx, app, size, vec![]);
+    let pos = labels(&out)
+        .filter(|(text, _)| *text == label)
+        .map(|(_, r)| r.center())
+        .last()
+        .unwrap_or_else(|| panic!("Missing {label} in {:?}", app.dialog));
+    for pressed in [true, false] {
+        render(
+            ctx,
+            app,
+            size,
+            vec![
+                Event::PointerMoved(pos),
+                Event::PointerButton {
+                    pos,
+                    button: PointerButton::Primary,
+                    pressed,
+                    modifiers: Modifiers::NONE,
+                },
+            ],
+        );
+    }
+}
+
+pub(super) fn key(k: Key) -> Event {
     Event::Key {
         key: k,
         physical_key: Some(k),
@@ -176,6 +206,195 @@ fn monitor_dpi_and_window_size_changes_settle_after_one_zoom_pass() {
 }
 
 #[test]
+fn light_desktops_keep_readable_popups_and_exports_ignore_desktop_input() {
+    let (ctx, mut app) = fixture();
+    let mut raw = RawInput {
+        system_theme: Some(Theme::Light),
+        events: vec![Event::PointerMoved(pos2(700., 140.)), key(Key::G)],
+        ..Default::default()
+    };
+    app.raw_input_hook(&ctx, &mut raw);
+    assert_eq!(raw.events.len(), 2);
+    app.capture = Some(Capture {
+        deadline: Instant::now() + Duration::from_secs(30),
+        destination: Some("unused".into()),
+    });
+    app.raw_input_hook(&ctx, &mut raw);
+    assert!(raw.events.is_empty());
+    let mut out = ctx.run_ui(raw, |ui| {
+        assert_eq!(ui.ctx().theme(), Theme::Dark);
+        assert_eq!(ui.visuals().window_fill, RAISED);
+        assert_eq!(ui.visuals().weak_text_color(), DIM);
+        assert!(ui.ctx().pointer_hover_pos().is_none());
+    });
+    out.textures_delta.clear();
+}
+
+#[test]
+fn covered_export_requests_one_screenshot_at_its_deadline_and_ignores_late_input() {
+    let (ctx, mut app) = fixture();
+    let mut frame = eframe::Frame::_new_kittest();
+    let mut raw = RawInput::default();
+    raw.viewports.entry(ViewportId::ROOT).or_default().occluded = Some(true);
+    let mut tick = |app: &mut App| {
+        let out = ctx.run_logic(&raw, |ctx| app.logic(ctx, &mut frame));
+        let mut commands = out.viewport_commands.values().flatten();
+        let screenshot = match commands.next() {
+            Some(ViewportCommand::Screenshot(_)) => true,
+            None => false,
+            Some(other) => panic!("unexpected viewport command: {other:?}"),
+        };
+        assert!(commands.next().is_none());
+        screenshot
+    };
+    assert!(!tick(&mut app));
+    app.capture = Some(Capture {
+        deadline: Instant::now() + Duration::from_secs(30),
+        destination: Some("unused".into()),
+    });
+    assert!(!tick(&mut app));
+    app.capture.as_mut().unwrap().deadline = Instant::now();
+    assert!(tick(&mut app));
+    assert!(!tick(&mut app));
+    raw.events.push(Event::PointerMoved(pos2(123., 456.)));
+    app.raw_input_hook(&ctx, &mut raw);
+    assert!(raw.events.is_empty());
+}
+
+// Exercise only the covered window's logic, and drop the callback without
+// delivering a real image or creating a file.
+pub(super) fn check_delayed_snapshot(ctx: &Context, app: &mut App, finish: impl FnOnce()) {
+    let mut raw = RawInput::default();
+    raw.viewports.entry(ViewportId::ROOT).or_default().occluded = Some(true);
+    app.capture = Some(Capture {
+        deadline: Instant::now(),
+        destination: Some("unused".into()),
+    });
+    let mut tick = || {
+        let out = ctx.run_logic(&raw, |ctx| app.screenshot(ctx));
+        out.viewport_commands
+            .values()
+            .flatten()
+            .filter(|cmd| matches!(cmd, ViewportCommand::Screenshot(_)))
+            .count()
+    };
+    assert_eq!(tick(), 0);
+    finish();
+    assert_eq!(tick(), 1);
+    assert_eq!(tick(), 0);
+}
+
+#[test]
+fn local_questions_stay_private_until_the_input_is_clear() {
+    let (ctx, mut app) = launch_fixture(true, "byte");
+    let size = vec2(1760., 930.);
+    render(&ctx, &mut app, size, vec![]);
+    assert!(app.can_mirror());
+    ctx.memory_mut(|m| m.request_focus(byte::input_id()));
+    render(
+        &ctx,
+        &mut app,
+        size,
+        vec![Event::Paste("CPU bursts".into())],
+    );
+    assert!(!app.can_mirror());
+    render(&ctx, &mut app, size, vec![]);
+    assert!(!app.can_mirror());
+    render(&ctx, &mut app, size, vec![key(Key::Enter)]);
+    render(&ctx, &mut app, size, vec![]);
+    assert!(app.can_mirror());
+    ctx.memory_mut(|m| m.request_focus(byte::input_id()));
+    render(
+        &ctx,
+        &mut app,
+        size,
+        vec![Event::Paste("RAM".into()), key(Key::Enter)],
+    );
+    assert!(!app.can_mirror());
+    render(&ctx, &mut app, size, vec![]);
+    assert!(app.can_mirror());
+}
+
+#[test]
+fn a_swarm_draft_pasted_and_submitted_in_one_frame_stays_private() {
+    let (ctx, mut app) = launch_fixture(true, "swarm-overview");
+    let size = vec2(1760., 930.);
+    render(&ctx, &mut app, size, vec![]);
+    assert!(app.can_mirror());
+    ctx.memory_mut(|m| m.request_focus(byte::input_id()));
+    render(
+        &ctx,
+        &mut app,
+        size,
+        vec![Event::Paste("headroom".into()), key(Key::Enter)],
+    );
+    assert!(!app.byte.archive_visible());
+    assert!(!app.can_mirror());
+    render(&ctx, &mut app, size, vec![]);
+    assert!(app.can_mirror());
+}
+
+#[test]
+fn byte_handles_a_live_app_question_without_waiting_for_another_frame_of_telemetry() {
+    let (ctx, mut app) = launch_fixture(true, "swarm-overview");
+    let size = vec2(1760., 930.);
+    render(&ctx, &mut app, size, vec![]);
+    ctx.memory_mut(|m| m.request_focus(byte::input_id()));
+    render(
+        &ctx,
+        &mut app,
+        size,
+        vec![Event::Paste("CPU for Python now".into()), key(Key::Enter)],
+    );
+    let result = render(&ctx, &mut app, size, vec![]);
+    assert!(app.byte.archive_visible());
+    assert!(!app.can_mirror());
+    assert!(
+        labels(&result).any(|(s, _)| s.contains("No live leaders") && s.contains("wider window"))
+    );
+}
+
+fn ctrl_key(k: Key) -> Event {
+    let mut event = key(k);
+    if let Event::Key { modifiers, .. } = &mut event {
+        modifiers.ctrl = true;
+        modifiers.command = true;
+    }
+    event
+}
+
+#[test]
+fn windows_shortcuts_switch_scopes_and_focus_the_actual_byte_input() {
+    for (size, docked) in [(vec2(960., 630.), false), (vec2(1760., 930.), true)] {
+        let (ctx, mut app) = launch_fixture(true, "swarm-overview");
+        render(&ctx, &mut app, size, vec![]);
+        assert!(app.swarm.combined());
+        render(&ctx, &mut app, size, vec![ctrl_key(Key::Num9)]);
+        assert!(!app.swarm.combined());
+        assert!(app.byte.enabled);
+        assert_eq!(app.dialog, (!docked).then_some(Dialog::Guide));
+        let out = render(&ctx, &mut app, size, vec![]);
+        assert!(labels(&out).any(|(s, _)| s == "APP PATTERNS"));
+
+        let (ctx, mut app) = launch_fixture(true, "dashboard");
+        render(&ctx, &mut app, size, vec![]);
+        assert!(!app.byte.enabled);
+        render(&ctx, &mut app, size, vec![ctrl_key(Key::K)]);
+        assert_eq!(app.table.pane, Pane::Swarm);
+        render(&ctx, &mut app, size, vec![ctrl_key(Key::B)]);
+        render(&ctx, &mut app, size, vec![]);
+        assert!(app.byte.enabled);
+        assert_eq!(app.dialog, (!docked).then_some(Dialog::Guide));
+        assert!(
+            ctx.memory(|m| m.has_focus(byte::input_id())),
+            "focus at {size:?}"
+        );
+        render(&ctx, &mut app, size, vec![ctrl_key(Key::R)]);
+        assert_ne!(app.dialog, Some(Dialog::Report));
+    }
+}
+
+#[test]
 fn guide_docks_or_overlays_and_does_not_capture_search_shortcuts() {
     let (ctx, mut app) = fixture();
     let size = vec2(1760., 930.);
@@ -211,7 +430,7 @@ fn container_shortcuts_are_scoped_and_leave_process_state_intact() {
     let grouped = app.table.grouped;
     let _ = render(&ctx, &mut app, size, vec![]);
     let _ = render(&ctx, &mut app, size, vec![key(Key::C)]);
-    assert!(app.table.containers);
+    assert!(app.table.pane == Pane::Containers);
     for k in [Key::S, Key::R, Key::G, Key::W, Key::ArrowDown, Key::Enter] {
         let _ = render(&ctx, &mut app, size, vec![key(k)]);
     }
@@ -231,15 +450,15 @@ fn container_shortcuts_are_scoped_and_leave_process_state_intact() {
         size,
         vec![key(Key::C), Event::Text("cache".into())],
     );
-    assert!(app.table.containers && app.containers.clear_filter());
+    assert!(app.table.pane == Pane::Containers && app.containers.clear_filter());
     let _ = render(&ctx, &mut app, size, vec![key(Key::Escape)]);
     let _ = render(&ctx, &mut app, size, vec![]);
     let _ = render(&ctx, &mut app, size, vec![key(Key::F)]);
     assert!(app.table.expanded);
     let _ = render(&ctx, &mut app, size, vec![key(Key::Escape)]);
-    assert!(!app.table.expanded && app.table.containers);
+    assert!(!app.table.expanded && app.table.pane == Pane::Containers);
     let _ = render(&ctx, &mut app, size, vec![key(Key::Escape)]);
-    assert!(!app.table.containers);
+    assert!(app.table.pane == Pane::Processes);
     assert_eq!(app.table.filter, "Worker");
 }
 
@@ -299,6 +518,77 @@ fn all_instrument_headers_settings_and_footer_accept_half_hour_and_hour_clicks()
 }
 
 #[test]
+fn grouped_launch_selects_the_dashboard_and_leaves_byte_closed() {
+    let (_, app) = launch_fixture(false, "groups");
+    assert!(app.table.grouped && !app.table.expanded);
+    assert!(app.table.pane == Pane::Processes);
+    assert!(!app.byte.enabled);
+    assert!(!saves_view_preferences("groups"));
+    assert!(saves_view_preferences(""));
+}
+
+#[test]
+fn grouped_detail_opens_live_members_including_child_commands() {
+    for size in [vec2(960., 630.), vec2(1760., 930.)] {
+        let (ctx, mut app) = fixture();
+        let mut sample = Sample::default();
+        sample.host.processes_valid = true;
+        for (pid, name, owned) in [
+            (110, "codex", true),
+            (111, "Codex (Aperitif Renderer)", true),
+            (112, "zsh", true),
+            (113, "zsh", false),
+        ] {
+            sample.host.processes.push(ProcessSample {
+                pid,
+                name: name.into(),
+                application: owned.then(|| "Codex".into()),
+                memory: 1024,
+                ..Default::default()
+            });
+        }
+        app.table.update(&mut sample.clone(), false);
+        let _ = render(&ctx, &mut app, size, vec![key(Key::G)]);
+        assert!(app.table.grouped);
+        app.dialog = Some(Dialog::Process(Identity::Group("codex".into())));
+        for _ in 0..3 {
+            let _ = render(&ctx, &mut app, size, vec![]);
+        }
+        let frame = render(&ctx, &mut app, size, vec![]);
+        assert!(labels(&frame).any(|(s, _)| s == "3 processes"));
+        let pos = labels(&frame)
+            .find(|(s, _)| *s == "Show processes")
+            .unwrap()
+            .1
+            .center();
+        for pressed in [true, false] {
+            let _ = render(
+                &ctx,
+                &mut app,
+                size,
+                vec![
+                    Event::PointerMoved(pos),
+                    Event::PointerButton {
+                        pos,
+                        button: PointerButton::Primary,
+                        pressed,
+                        modifiers: Modifiers::NONE,
+                    },
+                ],
+            );
+        }
+        assert!(!app.table.grouped && app.dialog.is_none());
+        assert_eq!(app.table.filter, "app:Codex");
+        // A newly launched command appears under the live app filter.
+        sample.host.processes[2].name = "cargo".into();
+        app.table.update(&mut sample, false);
+        let frame = render(&ctx, &mut app, size, vec![]);
+        assert!(labels(&frame).any(|(s, _)| s == "cargo"));
+        assert!(!labels(&frame).any(|(s, _)| s == "zsh"));
+    }
+}
+
+#[test]
 fn all_dialogs_and_empty_frames_generate_finite_geometry() {
     let (ctx, mut app) = fixture();
     for size in [vec2(960., 630.), vec2(1350., 790.), vec2(1760., 930.)] {
@@ -307,6 +597,8 @@ fn all_dialogs_and_empty_frames_generate_finite_geometry() {
             Some(Dialog::Settings),
             Some(Dialog::Guide),
             Some(Dialog::Licenses),
+            Some(Dialog::Recording),
+            Some(Dialog::Viewer),
         ]
         .into_iter()
         .chain(
@@ -338,6 +630,8 @@ fn privacy_mask_preserves_gpu_and_power_totals() {
     let (_, app) = fixture();
     let mut sample = app.sample;
     sample.host.processes[0].pid = 7722;
+    sample.host.processes[0].application = Some("Private app".into());
+    sample.host.processes[1].application = Some("Private App".into());
     let reading = crate::telemetry::gpu::ProcessGpu {
         usage_pct: Some(8.0),
         ..Default::default()
@@ -351,6 +645,17 @@ fn privacy_mask_preserves_gpu_and_power_totals() {
     assert_eq!(before[0].cpu_watts, after[0].cpu_watts);
     assert_eq!(before[0].gpu_watts, after[0].gpu_watts);
     assert_ne!(before[0].name, after[0].name);
+    assert_eq!(after[0].app_name(), "App 001");
+    assert_eq!(after[0].app_name(), after[1].app_name());
+    assert_ne!(after[0].app_name(), after[2].app_name());
+    let before_groups = crate::process::group(&before, &sample.gpu.engines);
+    let after_groups = crate::process::group(&after, &sample.gpu.engines);
+    assert_eq!(before_groups.len(), after_groups.len());
+    for (original, masked) in before_groups.iter().zip(after_groups) {
+        assert_ne!(original.name, masked.name);
+        assert_eq!(original.members, masked.members);
+        assert_eq!(original.memory, masked.memory);
+    }
     assert_ne!(before[0].pid, after[0].pid);
 }
 
@@ -456,6 +761,9 @@ fn measure_live_monitor() {
     // 215 ms transition with the same 29 ms pacing as the interactive app.
     // No native window, GL context, vsync or presentation is involved.
     for (motion, duration, warm_up) in [(true, 4, true), (true, 20, false), (false, 12, false)] {
+        // The live sampler re-evaluates System motion on each observation.
+        // Pin this benchmark so it measures both modes on every desktop.
+        app.motion_override = Some(motion);
         app.motion = motion;
         let mut last = app.last_read;
         let mut frames = 0;
@@ -487,6 +795,12 @@ fn measure_live_monitor() {
             continue;
         }
         assert!(ticks > 0 && !app.table.rows.is_empty());
+        assert_eq!(app.motion, motion);
+        assert!(if motion {
+            frames > ticks
+        } else {
+            frames == ticks
+        });
         assert!(app.byte_docked(&ctx) && app.byte.journal.report(900).covered > 0.);
         assert!(app.table.rows.iter().any(|r| r.pid == std::process::id()));
         let machine = 100. * used / elapsed / threads as f64;
@@ -546,7 +860,7 @@ fn live_container_view() {
         }
         std::thread::sleep(Duration::from_millis(40));
     }
-    assert!(app.table.containers && observed);
+    assert!(app.table.pane == Pane::Containers && observed);
     app.schedule.paused = true;
     app.logic(&ctx, &mut frame);
     assert!(app.container_feed.loading());
@@ -624,11 +938,11 @@ fn changing_to_processes_while_paused_clears_the_container_snapshot() {
         ..Default::default()
     }]);
     app.schedule.paused = true;
-    app.table.containers = true;
+    app.table.pane = Pane::Containers;
     let mut frame = eframe::Frame::_new_kittest();
     app.logic(&ctx, &mut frame);
     assert_eq!(app.containers.snapshot_counts(), (1, 0));
-    app.table.containers = false;
+    app.table.pane = Pane::Processes;
     app.logic(&ctx, &mut frame);
     assert_eq!(app.containers.snapshot_counts(), (0, 0));
 }
@@ -645,7 +959,7 @@ fn readout_bounds(frame: &FullOutput) -> Rect {
         })
 }
 
-fn labels(frame: &FullOutput) -> impl Iterator<Item = (&str, Rect)> {
+pub(super) fn labels(frame: &FullOutput) -> impl Iterator<Item = (&str, Rect)> {
     text_in(&frame.shapes)
 }
 
@@ -685,6 +999,7 @@ fn byte_reacts_independently_of_smooth_charts_in_both_layouts() {
     for size in [vec2(1510., 1220.), vec2(960., 630.)] {
         let (ctx, mut app) = fixture_with_still(false);
         app.motion = false;
+        app.byte_reactions = true;
         app.schedule.millis = 5000;
         app.window = 3600;
         app.byte.enabled = true;
@@ -722,26 +1037,20 @@ fn byte_reactions_can_be_switched_off_without_changing_charts() {
     let (ctx, mut app) = fixture_with_still(false);
     let size = vec2(960., 630.);
     app.motion = true;
+    app.byte_reactions = true;
     app.dialog = Some(Dialog::Settings);
     for _ in 0..3 {
         let _ = render(&ctx, &mut app, size, vec![]);
     }
     let settings = render(&ctx, &mut app, size, vec![]);
-    for hint in [
-        "Animate charts and meters.",
-        "Follow the pointer and wave on click.",
-    ] {
-        let bounds = labels(&settings).find(|(s, _)| *s == hint).unwrap().1;
-        let center = ctx.content_rect().center().x;
-        let edge = if bounds.left() < center {
-            center - 18.
-        } else {
-            center + 303.
-        };
-        assert!(bounds.right() < edge - 48., "Hint overlaps its switch");
-    }
-    let pos = labels(&settings)
+    let line = labels(&settings)
         .find(|(s, _)| *s == "Byte reactions")
+        .unwrap()
+        .1
+        .center()
+        .y;
+    let pos = labels(&settings)
+        .find(|(s, r)| *s == "Off" && (r.center().y - line).abs() < 2.)
         .unwrap()
         .1
         .center();
@@ -785,6 +1094,7 @@ fn byte_keeps_the_selected_app_when_greeted_and_can_return_to_highlights() {
     let (ctx, mut app) = fixture_with_still(false);
     let size = vec2(1300., 630.);
     app.motion = true;
+    app.byte_reactions = true;
     app.byte.enabled = true;
     populate(&mut app, 122);
     let mut reports = Reports::default();
@@ -997,6 +1307,7 @@ fn core_readout_stays_in_its_header_and_detail_scrubbing_works() {
     let (ctx, mut app) = fixture();
     ctx.global_style_mut(|s| s.animation_time = 0.);
     populate(&mut app, 122);
+    app.sample.host.core_clocks = vec![3750; app.sample.host.cores.len()];
     let size = vec2(960., 630.);
     app.dialog = Some(Dialog::Instrument(Instrument::Cpu));
     let _ = render(&ctx, &mut app, size, vec![]);
@@ -1018,6 +1329,9 @@ fn core_readout_stays_in_its_header_and_detail_scrubbing_works() {
             .iter()
             .any(|(s, _)| *s == "Logical CPU 0")
     );
+    let rows = readout_labels(&frame, header);
+    assert!(rows.iter().any(|(s, _)| *s == "3.75 GHz"));
+    assert!(rows.iter().all(|(_, r)| header.contains_rect(*r)));
     for (s, r) in labels(&idle) {
         assert!(!r.intersects(header), "core readout covers {s}");
     }
@@ -1055,6 +1369,7 @@ fn core_readout_stays_in_its_header_and_detail_scrubbing_works() {
 fn cpu_and_power_graphs_share_width_above_and_below_the_thread_strip() {
     let (ctx, mut app) = fixture();
     populate(&mut app, 12);
+    app.sample.host.core_clocks = vec![3890; 32];
     for size in [vec2(960., 630.), vec2(1760., 930.)] {
         let idle = render(&ctx, &mut app, size, vec![Event::PointerGone]);
         let graphs: Vec<_> = idle
@@ -1095,7 +1410,13 @@ fn cpu_and_power_graphs_share_width_above_and_below_the_thread_strip() {
                 .collect();
             let (_, id) = row
                 .iter()
-                .find(|(s, _)| *s == format!("Logical CPU {i:02}"))
+                .find(|(s, _)| {
+                    *s == if cpu.width() < 430. {
+                        format!("CPU {i:02}")
+                    } else {
+                        format!("Logical CPU {i:02}")
+                    }
+                })
                 .unwrap();
             let (_, value) = row
                 .iter()
@@ -1103,10 +1424,15 @@ fn cpu_and_power_graphs_share_width_above_and_below_the_thread_strip() {
                 .unwrap();
             assert_eq!(value.right(), *value_edge.get_or_insert(value.right()));
             assert!(id.right() < value.left());
+            let (_, clock) = row
+                .iter()
+                .find(|(s, _)| *s == "3.89 GHz")
+                .expect("thread clock");
+            assert!(value.right() < clock.left());
             assert!(
                 row.iter()
                     .filter(|(s, _)| s.starts_with("Avg") || s.starts_with("Peak"))
-                    .all(|(_, r)| r.left() > value.right())
+                    .all(|(_, r)| r.left() > clock.right())
             );
         }
     }
@@ -1170,5 +1496,74 @@ fn missing_cpu_temperature_removes_the_plot_row_and_instructions() {
             if r.fill == INSET && r.rect.width() > 800. && r.rect.height() > 140.)
         });
         assert_eq!(wide, temperature.is_none());
+    }
+}
+
+#[test]
+fn isolated_peak_speaks_in_dock_and_in_compact_card_without_changing_conversation() {
+    use crate::history::Metric;
+    use chart::marker::{self, Scope};
+    for width in [960., 1760.] {
+        let (ctx, mut app) = fixture();
+        let size = vec2(width, if width > 1000. { 930. } else { 630. });
+        let start = Instant::now();
+        for i in 0..=60 {
+            let sample = &mut app.sample;
+            let peak = i == 41;
+            sample.host.cpu_pct = if peak { 82.7 } else { 4. };
+            sample.host.processes[0].cpu_pct = if peak { 65.3 } else { 0.1 };
+            sample.host.processes[0].name = if peak {
+                "Compile".into()
+            } else {
+                "Other".into()
+            };
+            sample.host.network.down_bps = if i == 30 { 33 << 20 } else { 0 };
+            sample.host.disk.write_bps = if i == 34 { 450 << 20 } else { 0 };
+            sample.gpu.adapters[0].usage_pct = Some(if i == 25 { 92.3 } else { 0. });
+            let at = start + Duration::from_secs(i);
+            app.history.push(at, sample);
+            app.byte.journal.push(at, sample, i > 0);
+        }
+        let _ = render(&ctx, &mut app, size, vec![]);
+        let initial = render(&ctx, &mut app, size, vec![]);
+        let inspect = |s: &str| {
+            labels(&initial)
+                .find(|(t, _)| *t == s)
+                .unwrap_or_else(|| panic!("no {s} label at {width}"))
+                .1
+                .center()
+        };
+        for (label, metric, needle) in [
+            ("82.7%", Metric::Cpu, "Compile led"),
+            ("92.3%", Metric::Gpu((0, 0)), "GPU hit"),
+            ("33.0 MiB/s", Metric::Download, "received"),
+            ("450.0 MiB/s", Metric::Write, "written"),
+        ] {
+            let center = inspect(label);
+            let shown = render(&ctx, &mut app, size, vec![Event::PointerMoved(center)]);
+            let hover = marker::current(&ctx)
+                .unwrap_or_else(|| panic!("no hover at {center:?} for {label}"));
+            assert_eq!(hover.spike.metric, metric);
+            assert!(hover.scope == Scope::Local);
+            assert!(
+                labels(&shown).any(|(s, _)| s.contains(needle)),
+                "no {needle} at {width}"
+            );
+            let description = app.byte.describe(hover);
+            assert!(description.contains("Quiet periods"));
+            assert_eq!(description.contains("Compile"), metric == Metric::Cpu);
+            for scope in [Scope::Swarm, Scope::Remote] {
+                let foreign = app.byte.describe(marker::Highlight { scope, ..hover });
+                assert!(!foreign.contains("Compile"));
+            }
+            if metric == Metric::Cpu {
+                let mut moved = hover;
+                moved.spike.at += Duration::from_millis(1);
+                assert!(!app.byte.describe(moved).contains("Compile"));
+            }
+            let gone = render(&ctx, &mut app, size, vec![Event::PointerGone]);
+            assert!(marker::current(&ctx).is_none());
+            assert!(!labels(&gone).any(|(s, _)| s.contains("Quiet periods")));
+        }
     }
 }

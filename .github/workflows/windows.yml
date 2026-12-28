@@ -50,6 +50,9 @@ jobs:
       - name: Check formatting, lint, test and package
         shell: pwsh
         run: ./build.ps1 -Check -Jobs 4
+      - name: Check the bundled viewer at phone and desktop widths
+        shell: pwsh
+        run: ./scripts/Test-Viewer.ps1
       - name: Upload standalone EXE
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -93,9 +96,12 @@ jobs:
           cat > notes.md <<'NOTES'
           **Windows x64** · Download **WinRes.exe** below and open it. No installer or administrator access is required. This build is unsigned. Tested on Windows 11 x64 with OpenGL graphics.
 
-          - Charts now connect measured points across missed updates and pauses. Hover still shows **No sample** wherever a reading is missing. Paused time stays out of averages.
-          - Byte responds to your pointer with **Smooth updates** off, even at five-second refresh intervals. Try the plant, keyboard and mug, then click Byte for a wave and a heart.
-          - **F1 → Byte reactions** controls the portrait independently. It starts enabled for existing settings. The `--still` option starts with both kinds of motion off.
+          - Compare **This PC** with a **Swarm** of machines. Press **Ctrl+K** to add a trusted Mac, Linux or Windows-via-WSL SSH host. Use the top switch for combined graphs and rankings.
+          - Hover over the strip above Power for estimated clocks where supported. Inspect labeled bursts, group Windows app helpers and ask Byte about multi-word executable names.
+          - **F1 → History** offers local load summaries or load with sampled process names. **Ctrl+R** replays the past hour, day or week. See [Swarm reports and the agent board](https://github.com/kireal/winres/blob/main/docs/SwarmAnalytics.md).
+          - The EXE includes a [PowerShell-friendly CLI](https://github.com/kireal/winres/blob/main/docs/CLI.md) for queries, settings, advisory placement and job tracking. **F1 → Viewer** starts an optional [read-only browser dashboard](https://github.com/kireal/winres/blob/main/docs/Viewer.md).
+
+          Recording and the viewer start off. There are no preconfigured SSH hosts.
 
           The portable ZIP includes the EXE, icon, guide and license notices. SHA256SUMS.txt covers the standalone EXE and both WinRes ZIPs. [Check your download](https://github.com/kireal/winres/blob/main/docs/Guide.md#check-your-download).
           NOTES

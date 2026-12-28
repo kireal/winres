@@ -30,6 +30,29 @@ function Invoke-ProjectCargo {
     }
 }
 
+function Test-SamplerAsset {
+    # This universal binary runs on an explicitly selected Mac only. Never
+    # execute it during a Windows build. Both strings must be single-line.
+    $digest = [IO.File]::ReadAllText((Join-Path $root 'assets\swarm.sha256'))
+    $payload = [IO.File]::ReadAllText((Join-Path $root 'assets\swarm.b64'))
+    if ($digest -cnotmatch '\A[a-f0-9]{64}\z' -or $payload -cnotmatch '\A[A-Za-z0-9+/]+=*\z') {
+        throw 'Invalid remote sampler format. Check for line endings.'
+    }
+    $compressed = [IO.MemoryStream]::new([Convert]::FromBase64String($payload))
+    try {
+        $raw = [IO.Compression.GZipStream]::new($compressed, [IO.Compression.CompressionMode]::Decompress)
+        try {
+            if ((Get-FileHash -InputStream $raw -Algorithm SHA256).Hash -ne $digest) {
+                throw 'Remote sampler differs from the SHA-256 sent to macOS.'
+            }
+        } finally {
+            $raw.Dispose()
+        }
+    } finally {
+        $compressed.Dispose()
+    }
+}
+
 function New-VerifiedPackage {
     param([string] $Base, [string] $Destination, [string[]] $Files)
     $temp = Join-Path $dist ("package-" + [Guid]::NewGuid().ToString('N') + ".tmp")
@@ -77,6 +100,7 @@ try {
     if (-not (Get-Command cargo.exe -ErrorAction SilentlyContinue)) {
         throw 'Install Rust with the Windows MSVC toolchain, then run this script again.'
     }
+    Test-SamplerAsset
     if ($Check) {
         Invoke-ProjectCargo -Arguments @('fmt', '--all', '--', '--check')
         Invoke-ProjectCargo -Arguments @('clippy', '--locked', '--all-targets', '-j', $Jobs, '--', '-D', 'warnings')
@@ -108,15 +132,19 @@ try {
     if (-not $binary -or -not $icon) { throw 'Cargo did not report both the WinRes executable and icon.' }
 
     [void][IO.Directory]::CreateDirectory($dist)
-    [void][IO.Directory]::CreateDirectory((Join-Path $dist 'docs'))
+    [void][IO.Directory]::CreateDirectory((Join-Path $dist 'docs\agent'))
     $exe = Join-Path $dist 'WinRes.exe'
     Copy-Item -LiteralPath $binary -Destination $exe -Force
     Copy-Item -LiteralPath $icon -Destination (Join-Path $dist 'WinRes.ico') -Force
     foreach ($file in @('README.md', 'CONTRIBUTING.md', 'LICENSE')) {
         Copy-Item -LiteralPath (Join-Path $root $file) -Destination $dist -Force
     }
-    foreach ($asset in @('WinRes.png','CPU.png','Containers.png','Sources.md','Guide.md')) {
-        Copy-Item -LiteralPath (Join-Path $root "docs\$asset") -Destination (Join-Path $dist 'docs') -Force
+    $docs = @(
+        'WinRes.png', 'CPU.png', 'Containers.png', 'SwarmOverview.png', 'SwarmReport.png', 'Agents.png',
+        'Sources.md', 'Guide.md', 'CLI.md', 'SwarmAnalytics.md', 'Viewer.md', 'SwarmProtocol.md', 'agent/SKILL.md'
+    )
+    foreach ($asset in $docs) {
+        Copy-Item -LiteralPath (Join-Path $root "docs\$asset") -Destination (Join-Path $dist "docs\$asset") -Force
     }
     & (Join-Path $root 'scripts\Notices.ps1') -Path (Join-Path $dist 'THIRD-PARTY.txt')
 
@@ -131,8 +159,8 @@ try {
     Add-Type -AssemblyName System.IO.Compression
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $portableFiles = @(
-        'WinRes.exe', 'WinRes.ico', 'README.md', 'CONTRIBUTING.md', 'LICENSE', 'docs/WinRes.png', 'docs/CPU.png', 'docs/Containers.png', 'docs/Sources.md', 'docs/Guide.md', 'THIRD-PARTY.txt'
-    )
+        'WinRes.exe', 'WinRes.ico', 'README.md', 'CONTRIBUTING.md', 'LICENSE', 'THIRD-PARTY.txt'
+    ) + @($docs | ForEach-Object { "docs/$_" })
     $sysroot = (& rustc.exe --print sysroot)
     if ($LASTEXITCODE -ne 0) { throw 'Unable to locate the Rust toolchain' }
     $runtimeNotices = Join-Path $sysroot 'share\doc\rust\COPYRIGHT-library.html'
@@ -144,24 +172,33 @@ try {
     $sourceFiles = @(
         '.gitattributes', '.github/workflows/windows.yml', 'CONTRIBUTING.md', 'LICENSE', 'THIRD-PARTY.txt',
         '.gitignore', 'Cargo.toml', 'Cargo.lock', 'build.rs', 'build.ps1', 'scripts/Notices.ps1',
-        'README.md', 'docs/WinRes.png', 'docs/CPU.png', 'docs/Containers.png', 'docs/Sources.md', 'docs/Guide.md',
+        'README.md', 'scripts/Test-Viewer.ps1', 'scripts/viewer-cases.js', 'scripts/Test-Cli.ps1',
+        'native/swarm.c', 'native/tasks.h', 'native/volume.h', 'scripts/build-sampler.sh',
+        'assets/swarm.sha256', 'assets/swarm.b64',
         'assets/lookout.rs', 'assets/mascot.rs', 'assets/skyline.rs',
         'assets/fonts/Geist-Medium.ttf', 'assets/fonts/geist-OFL.txt',
         'assets/fonts/Jersey10-Regular.ttf', 'assets/fonts/jersey10-OFL.txt',
         'assets/fonts/JetBrainsMono-Medium.ttf', 'assets/fonts/jetbrainsmono-OFL.txt',
         'assets/licenses/accesskit-LICENSE.chromium', 'assets/licenses/rust-LICENSE-MIT'
     )
+    $sourceFiles += $docs | ForEach-Object { "docs/$_" }
+    $patterns = @('*.rs', '*.awk', '*.sql', '*.ps1', '*.sh', '*.js', '*.css', '*.html', '*.webmanifest')
     if (Test-Path -LiteralPath (Join-Path $root '.git')) {
         # Exclude untracked experiments when packaging a working checkout.
-        $modules = & git.exe ls-files --cached -- 'src/*.rs'
-        if ($LASTEXITCODE -ne 0 -or -not $modules) { throw 'Unable to enumerate tracked Rust modules.' }
+        $paths = $patterns | ForEach-Object { "src/$_" }
+        $modules = & git.exe ls-files --cached -- @paths
+        if ($LASTEXITCODE -ne 0 -or -not $modules) { throw 'Unable to enumerate tracked source files.' }
         $sourceFiles += $modules
     } else {
         # The published source ZIP is also a standalone build input.
-        $sourceFiles += Get-ChildItem -LiteralPath (Join-Path $root 'src') -Recurse -File -Filter '*.rs' |
+        $sourceFiles += Get-ChildItem -LiteralPath (Join-Path $root 'src') -Recurse -File |
+            Where-Object { ('*' + $_.Extension) -in $patterns } |
             Sort-Object FullName | ForEach-Object { $_.FullName.Substring($root.Length + 1).Replace('\','/') }
     }
     New-VerifiedPackage -Base $root -Destination $source -Files $sourceFiles
+    if ($Check) {
+        & (Join-Path $root 'scripts\Test-Cli.ps1') -Exe $exe
+    }
     $checksums = foreach ($file in @($exe, $package, $source)) {
         $hash = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant()
         "$hash  $([IO.Path]::GetFileName($file))"

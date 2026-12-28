@@ -10,16 +10,19 @@ Check images and logs for private information before posting. For a screenshot w
 
 ## Run and test
 
-Install stable Rust for Windows x64 with the MSVC toolchain, rustfmt, Clippy, the Visual Studio C++ Build Tools and the Windows SDK. PowerShell 7 is recommended.
+Install stable Rust for Windows x64 with the MSVC toolchain, rustfmt, Clippy, the Visual Studio C++ Build Tools and the Windows SDK. Use Git for Windows in the standard Program Files location for the offline collector tests. PowerShell 7 is recommended.
 
 ```powershell
 cargo run --release --locked
 cargo fmt --all -- --check
 cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
+.\scripts\Test-Viewer.ps1
 ```
 
-The full local check is `.\build.ps1 -Check`. It also builds the standalone executable and verifies both ZIP archives. If the previous build is running, use `.\build.ps1 -Check -OutputDirectory .\dist\preview`. When working in a Git checkout, stage new Rust modules before packaging so they appear in the source ZIP. The two opt-in benchmarks and their limits are described in [the technical notes](docs/Sources.md).
+The full local check is `.\build.ps1 -Check`. It builds the standalone executable and verifies both ZIP archives, the Mac sampler digest and the final EXE in an isolated CLI profile. If the previous build is running, use `.\build.ps1 -Check -OutputDirectory .\dist\preview`. When working in a Git checkout, stage new Rust modules, SQL, scripts and viewer assets before packaging so they appear in the source ZIP.
+
+The separate Edge check runs a synthetic dashboard at five viewport sizes. Pass `-GenerateOnly` to generate a local test page for manual inspection. See [the technical notes](docs/Sources.md) for opt-in benchmarks and sampler provenance.
 
 ## Send a change
 

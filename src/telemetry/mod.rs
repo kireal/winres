@@ -143,6 +143,7 @@ pub struct Inbox {
     pub latest: Option<Update>,
     pub history: History,
     pub journal: Journal,
+    pub swarm: std::collections::VecDeque<(Instant, Option<crate::swarm::Reading>)>,
     pub patterns: Option<patterns::Reports>,
     baseline: Option<Instant>,
 }
@@ -150,6 +151,16 @@ pub struct Inbox {
 impl Inbox {
     fn publish(&mut self, update: Update) {
         self.journal.push(update.at, &update.data, update.ready);
+        // A small alignment buffer for Swarm. Never queue process tables.
+        if self.swarm.len() >= 40 {
+            self.swarm.pop_front();
+        }
+        self.swarm.push_back((
+            update.at,
+            update
+                .ready
+                .then(|| crate::swarm::Reading::from(&update.data.host)),
+        ));
         if update.ready {
             if let Some(at) = self.baseline.take() {
                 // Keep paused time out of rate weights. Publish both ends
@@ -187,7 +198,11 @@ impl Monitor {
         }
     }
 
-    pub fn start(ctx: egui::Context, schedule: Schedule) -> std::io::Result<Self> {
+    pub fn start(
+        ctx: egui::Context,
+        schedule: Schedule,
+        archive: crate::archive::Sink,
+    ) -> std::io::Result<Self> {
         let inbox = Arc::new(Mutex::new(Inbox::default()));
         let (commands, rx) = mpsc::channel();
         let (done, finished) = mpsc::channel();
@@ -202,7 +217,7 @@ impl Monitor {
                     }
                 }
                 let _wake = WakeOnDrop(ctx.clone());
-                Self::run(ctx, slot, rx, schedule);
+                Self::run(ctx, slot, rx, schedule, archive);
                 let _ = done.send(());
             })?;
         Ok(Self {
@@ -218,16 +233,26 @@ impl Monitor {
         inbox: Arc<Mutex<Inbox>>,
         rx: Receiver<Option<Schedule>>,
         mut schedule: Schedule,
+        archive: crate::archive::Sink,
     ) {
+        let mut recording = archive.local();
+        let mut prior = Instant::now();
         let mut sampler = Sampler::new(schedule.gpu_sensors);
         let mut tracker = patterns::Tracker::default();
         let mut next_report = Instant::now();
         let mut primed = false;
         loop {
             let start = Instant::now();
-            let ready = primed;
+            let mut ready = primed
+                && start.saturating_duration_since(prior).as_secs_f32()
+                    <= crate::history::MAX_INTERVAL;
             if !schedule.paused {
                 let data = sampler.sample(schedule.gpu_sensors);
+                prior = Instant::now();
+                let interrupted = prior.saturating_duration_since(start).as_secs_f32()
+                    > crate::history::MAX_INTERVAL;
+                ready &= !interrupted;
+                recording.local(&data.host, schedule.millis, ready);
                 let update = Update {
                     data,
                     at: Instant::now(),
@@ -249,7 +274,7 @@ impl Monitor {
                     inbox.publish(update);
                 }
                 ctx.request_repaint();
-                primed = true;
+                primed = !interrupted;
             }
             let end = Instant::now();
             loop {
@@ -268,6 +293,9 @@ impl Monitor {
                     return;
                 };
                 let resume = schedule.paused && !new.paused;
+                if new.paused && !schedule.paused {
+                    recording.pause("paused");
+                }
                 schedule = new;
                 // Re-prime all delta counters without publishing the paused
                 // interval. Speed changes alone only recalculate the deadline.
@@ -279,6 +307,10 @@ impl Monitor {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn send_test_sample(&self, update: Update) {
+        self.inbox.lock().unwrap().publish(update);
+    }
     pub fn take(&self) -> Inbox {
         // Only the most recent process table is needed. Preserve the complete
         // rolling chart window even when the UI hasn't painted for minutes.

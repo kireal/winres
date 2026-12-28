@@ -5,7 +5,7 @@
 Open **WinRes.exe** directly or extract the portable ZIP first. It runs as a standard user. The app embeds its fonts, artwork and icon. It uses the graphics driver’s OpenGL support for drawing. No service, account or AI runtime is needed.
 
 - **Hover over a graph** to inspect a sample. A fixed readout beside the graph shows the time and values. The marker follows the selected sample. After a missed reading, the line connects the last and next measurements. **No sample** indicates an interval without a reading.
-- **Hover over the strip above Power** to check a logical CPU thread. Click the CPU panel or press `1` for the full grid. The CPU and Power graphs use the full width of their panels.
+- **Hover over the strip above Power** to check a logical CPU thread. A clock, when available, estimates active frequency over the measurement interval. Blank or dashed clocks mean the performance counter was unavailable. Click the CPU panel or press `1` for the full grid. The CPU and Power graphs use the full width of their panels.
 - **Click any panel** to expand it. Choose **30s**, **1m**, **5m**, **15m**, **30m** or **1h** in the panel header. Hover to compare the selected sample with **Current** in the table below. Use the GPU panel to select a device when several are present.
 - **Click a process** for its parent, age, thread count, power estimates and resource breakdown. Click a heading to sort, then click again to reverse. Unavailable readings sort last.
 - **Press C** or click **Containers** to switch between the process table and [running Docker containers](#containers).
@@ -22,13 +22,17 @@ Get-FileHash -Algorithm SHA256 .\WinRes.exe
 
 Compare the full hash to the line for `WinRes.exe`, ignoring letter case. For the portable ZIP, use the ZIP filename and its own line in the checksum file. If they differ, discard the download and check the release version before trying again.
 
+## Inspect a burst
+
+Look for a labeled peak on a quiet CPU, GPU, network or disk chart. Hover over the label to see the peak, its earlier baseline and any coincident local process activity. A busy process at the same time is a clue. Several processes can contribute to one spike.
+
 ## Ask Byte
 
 Try **What happened in the last 30 minutes?**, **Who was writing to disk?**, **RAM change**, **GPU memory**, **Energy 1h**, **GPU temperature** or **CPU 15m**. Click **Recap**, **I/O bursts**, **Top apps**, a highlighted event or a summary reading for more detail. Type `help` for examples.
 
 Byte recognizes short questions with local rules. It reports observed peaks, busy periods, changes in load and RAM, transfer volumes and watt-hours. **Top apps** shows how long each leading executable topped the individual CPU or GPU readings. That duration differs from cumulative CPU time. A recap favors sustained activity over a brief recent change. Ask for “CPU peak” to see the highest reading instead. Several programs can be active at a peak. When Byte names a disk reader or writer, the byte count covers only the intervals when that process led. Temperature questions use the highest readings available in the window.
 
-History starts when WinRes opens. Byte shows the time actually observed in the selected window. Averages, traffic and energy are weighted by elapsed time. Pauses and long gaps do not count. An asterisk indicates incomplete coverage for that reading. Byte uses the most recently observed main GPU and keeps energy readings from different meters separate. Host measurements, leading app names and summaries for running processes stay in memory for up to one hour. Closing WinRes clears this history. Questions stay on this PC.
+On **This PC**, Byte’s session starts when WinRes opens. Byte shows the time actually observed in the selected window. Averages, traffic and energy are weighted by elapsed time. Pauses and long gaps do not count. An asterisk indicates incomplete coverage for that reading. Byte uses the most recently observed main GPU and keeps energy readings from different meters separate. Host measurements, leading app names and summaries for running processes stay in memory for up to one hour. Closing WinRes clears that in-memory session. The separate [Swarm archive](#history) starts off. Questions stay on this PC.
 
 ### App patterns
 
@@ -41,7 +45,7 @@ Open **App Patterns** in Byte and choose **15 min**, **30 min** or **1 hour**. E
 | `Who is using a lot of RAM?` | A large recent working set |
 | `Sustained GPU load` | A busy GPU engine over at least a minute |
 | `Heavy disk writes` or `Bandwidth hogs` | Measured writes or combined network traffic |
-| `CPU for example.exe` or `PID 1234` | Findings for a specific executable or instance, including those outside the short list |
+| `CPU for example.exe`, `RAM for “My App” 30m` or `PID 1234` | Findings for a specific executable or instance, including those outside the short list |
 
 Repeat a question to cycle through matching findings. Byte keeps a selected finding attached to that process even when the list reorders. If several processes share a name, use the PID from the table. Growing RAM use can reflect a cache or a larger workload. It does not prove a memory leak.
 
@@ -81,7 +85,38 @@ Ask Byte **Which container leads CPU?**, **Docker memory** or **Which WSL contai
 - **Refresh.** The first sample identifies running containers. A second sample supplies rates. After that, WinRes waits five seconds between checks. Switching away, pausing or minimizing stops new checks. A distro without a running daemon is rechecked at most once per minute while the view is open. Polling may keep a running distro active.
 - **Scope.** There are no start, stop or delete controls. WinRes reads local container metadata and counters only. It does not request logs, commands or environment variables. Remote contexts, Podman and rootless Docker sockets are unsupported. Missing counters display a dash. [Collector details and limitations](Sources.md#container-data).
 
+## Swarm
+
+The **Swarm** tab in the list and the **Swarm** switch above the charts serve different purposes. Use `Ctrl+K` or `M` to open the machine list below the local panels. Switch the top bar to **Swarm** for combined CPU, RAM, disk, network, a cross-host process ranking and Byte’s Swarm questions.
+
+### Add a host
+
+1. Use a destination you already manage and trust. Confirm you can log in with the Windows OpenSSH client without a password prompt. Verify a new host’s identity independently before trusting it. WinRes never accepts an unknown or changed host key for you.
+2. Open **Swarm → Add Host**. Enter a saved SSH alias, a name or an address, optionally with a username. Use an SSH alias for custom ports. A short display label keeps addresses out of the table.
+3. Choose **Mac or Linux** for a Mac, Linux machine or Linux guest. Choose **Windows via WSL** for an SSH login into WSL that should measure the Windows host. That option requires working Windows interop and access to Windows PowerShell from the guest.
+4. Wait for the baseline and the next sample. Click a machine for its charts and process leaders. Click **Containers** in a detail to opt in to that machine’s Docker view. The local **Containers** tab works independently.
+
+The app uses `%SystemRoot%\System32\OpenSSH\ssh.exe` with non-interactive login and strict host checks. Your existing SSH configuration applies. No remote agent installation is required. Linux uses a fixed collector with `/proc`, `awk`, `timeout` and `dd`. A Mac running macOS 13 or later receives a temporary universal helper. The remote launcher verifies its digest and ad hoc signature before starting it as the login user. Read the [collector protocol](SwarmProtocol.md) before adding machines you manage.
+
+### Reading the combined view
+
+Machines are sampled only while the Swarm list or combined view is selected, including when the window is covered. **F1 → History → While WinRes is open** extends sampling to other views. `Space` pauses collection. Leaving Swarm with the default setting disconnects the remote collectors. Remove a machine to stop monitoring it. Earlier recordings remain available.
+
+Combined CPU uses each reporting machine’s logical capacity. A process’s **Swarm CPU** is its share of total measured capacity. The combined dashboard avoids double-counting recognized nested machines. Check the host count and hover for contributors. Missing readings, stale connections and unknown capacities can change which machines contribute. Inspect an individual row before interpreting a change in the total.
+
+### History
+
+**F1 → History** controls an optional local SQLite archive. **Off** is the default and keeps any older recordings. **Load only** records resource totals, machine identity and coverage. **Load + processes** additionally samples the busiest executable names. No questions or command lines enter the archive. Anyone running software as your account can read these files.
+
+Open the [Swarm report](SwarmAnalytics.md) with `Ctrl+R` to compare timelines for 1 hour, 24 hours or 7 days. **Refresh** reads the latest completed minutes. For shorter intervals, use the [CLI](CLI.md). **Clear history** deletes the saved measurements after confirmation. See [storage and retention](CLI.md#storage-and-privacy) for exact scope.
+
+### Browser viewer
+
+Use **F1 → Viewer** to start a [read-only viewer](Viewer.md) for this session. A private link lets its holder inspect recent readings and mirror permitted views. Keep it private. The server listens only on `127.0.0.1`. Using it on another device requires a separate private connection you control.
+
 ## Find a process
+
+Press `G` to group by application. Known Windows apps group with recognized helpers and matching command trees. Other executables group by name. Open a group and choose **Show processes** for its members. Parent and start times help distinguish recycled process IDs.
 
 Use `/` or `Ctrl+F`. Type part of a name or a PID, or combine filters with spaces. All terms must match.
 
@@ -102,9 +137,12 @@ Other fields include `pid` and `read`. Byte units use powers of 1024. A filter o
 | --- | --- |
 | `Space` | Pause or resume sampling |
 | `1` through `6` | CPU, GPU, memory, power, network or disk details |
-| `B` | Toggle Byte |
+| `B` / `Ctrl+B` | Toggle Byte / focus Byte’s question box |
+| `Ctrl+9` | Open local App Patterns |
+| `M` / `Ctrl+K` | Toggle the machine list / open Swarm |
+| `Ctrl+R` | Replay the Swarm report |
 | `C` | Switch between processes and containers |
-| `F` / `G` | Full list / group processes by name |
+| `F` / `G` | Full list / group by application |
 | `S` / `R` | Next sort key / reverse order |
 | `W` | Cycle CPU, GPU and combined power sorting. Right-click the power heading to choose directly |
 | `↑` `↓` / `Enter` | Select a row / open its details |
@@ -134,8 +172,10 @@ The footer, Settings and the six detail panels share one graph range. WinRes kee
 .\WinRes.exe --snapshot .\dashboard.png --private --after 20
 ```
 
-`--view` accepts `dashboard` (without Byte), `byte`, `processes`, `containers`, `cpu`, `gpu`, `memory`, `power`, `network`, `disk`, `settings` or `licenses`. `--size` uses logical pixels. `--still` starts with both chart smoothing and Byte reactions off. `--counters-only` disables optional vendor GPU probes. Explicit dashboard and Byte layouts, sensor or motion overrides and snapshot sessions leave saved preferences unchanged.
+`--view` accepts `dashboard` (without Byte), `byte`, `patterns`, `groups`, `processes`, `containers`, `cpu`, `gpu`, `memory`, `power`, `network`, `disk`, `settings`, `licenses`, `swarm`, `swarm-overview`, `swarm-settings`, `history`, `report`, `agents` or `viewer`. The viewer option opens its controls without enabling sharing. `--size` uses logical pixels. `--still` starts with both chart smoothing and Byte reactions off. `--counters-only` disables optional vendor GPU probes. Explicit dashboard and Byte layouts, sensor or motion overrides and snapshot sessions leave saved preferences unchanged.
 
-`--snapshot` saves one PNG after 10 seconds by default and exits. `--after` accepts 1 to 900 seconds. `--private` only affects snapshots. It masks process names and IDs, container and engine identifiers, image names, status messages and selected hardware labels. Review the picture before sharing it. Resource values, uptime, drive letters and other details can remain visible.
+`--snapshot` saves one PNG after 10 seconds by default and exits. `--after` accepts 1 to 900 seconds. For the graphical app, `--private` applies to snapshots. CLI commands accept their own `--private` option. Private snapshots mask process names and IDs, container and engine identifiers, image names, status messages and selected hardware labels. Review the picture before sharing it. Resource values, uptime, drive letters and other details can remain visible.
+
+Snapshot sessions do not start monitoring saved SSH targets or write to the archive. A report or agent-board snapshot can read earlier records. Use `--private` for examples and review the PNG before sharing. For JSON output and return codes see the [CLI guide](CLI.md).
 
 [Back to WinRes](../README.md) · [Sources and performance notes](Sources.md)

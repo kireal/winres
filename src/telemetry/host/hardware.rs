@@ -46,6 +46,7 @@ impl Hardware {
         host.cpu_name.clone_from(&self.name);
         host.physical_cores = self.physical;
         host.freq_mhz = 0;
+        host.core_clocks.clear();
         // Rates are never written into the capacity cache.
         let now = Instant::now();
         host.disk.clone_from(self.capacity.sample(now));
@@ -185,7 +186,7 @@ const PATHS: [&str; 6] = [
     r"\PhysicalDisk(*)\Disk Write Bytes/sec",
     r"\LogicalDisk(*)\Disk Read Bytes/sec",
     r"\LogicalDisk(*)\Disk Write Bytes/sec",
-    r"\Processor Information(_Total)\% Processor Performance",
+    r"\Processor Information(*)\% Processor Performance",
     r"\Processor Information(*)\% Processor Time",
 ];
 
@@ -220,6 +221,8 @@ struct Counters {
     requested: usize,
     retry: Retry,
     primed: bool,
+    // PDH returns lexicographic names and can omit invalid instances.
+    clocks: Vec<((u32, u32), u32)>,
 }
 
 impl Counters {
@@ -231,6 +234,7 @@ impl Counters {
             requested: PATHS.len() - usize::from(!multiple_groups),
             retry: Retry::default(),
             primed: false,
+            clocks: Vec::new(),
         };
         // Discover providers before the first collection deadline starts.
         counters.connect(Instant::now());
@@ -282,7 +286,23 @@ impl Counters {
         let write = DiskRate::read(query, write, volume_write);
         apply_disk_rates(&mut host.disk, &read, &write);
 
-        host.freq_mhz = active_mhz(nominal_mhz, performance.and_then(|c| query.value(c)));
+        // Read the aggregate and the individual clocks in the same pass.
+        // Windows reports active performance as a percentage of nominal.
+        // Zero / absent readings are never substituted with a base clock.
+        if let Some(counter) = performance
+            && nominal_mhz != 0
+        {
+            self.clocks.clear();
+            query.read(counter, |name, value| {
+                let mhz = active_mhz(nominal_mhz, Some(value));
+                if name.eq_ignore_ascii_case("_Total") {
+                    host.freq_mhz = mhz;
+                } else if let Some(id) = processor_id(name) {
+                    self.clocks.push((id, mhz));
+                }
+            });
+            assign_clocks(host, &mut self.clocks);
+        }
         if let Some(counter) = groups {
             let mut cores = Vec::with_capacity(host.cores.len());
             query.read(counter, |name, value| {
@@ -298,6 +318,19 @@ impl Counters {
                 host.cpu_valid = true;
             }
         }
+    }
+}
+
+fn assign_clocks(host: &mut HostSample, rows: &mut [((u32, u32), u32)]) {
+    host.core_clocks.clear();
+    // Keep the same ordering as the load meters, including across groups.
+    // Never shift a later clock onto an earlier CPU when a row is missing.
+    if rows.len() != host.cores.len() {
+        return;
+    }
+    rows.sort_unstable_by_key(|&(id, _)| id);
+    if !rows.windows(2).any(|w| w[0].0 == w[1].0) {
+        host.core_clocks.extend(rows.iter().map(|&(_, mhz)| mhz));
     }
 }
 
@@ -448,6 +481,42 @@ mod tests {
         assert_eq!(active_mhz(0, Some(105.0)), 0);
         assert_eq!(active_mhz(3_000, Some(115.0)), 3_450);
         assert_eq!(active_mhz(3_000, Some(50.0)), 1_500);
+    }
+
+    #[test]
+    fn clocks_match_numeric_processor_order_or_are_hidden() {
+        let mut host = HostSample {
+            cores: vec![0.; 4],
+            ..Default::default()
+        };
+        let mut rows = [((0, 10), 3400), ((0, 2), 2500), ((1, 0), 4200), ((0, 1), 0)];
+        assign_clocks(&mut host, &mut rows);
+        assert_eq!(host.core_clocks, [0, 2500, 3400, 4200]);
+        assign_clocks(&mut host, &mut rows[1..]);
+        assert!(host.core_clocks.is_empty());
+        rows[1] = rows[0];
+        assign_clocks(&mut host, &mut rows);
+        assert!(host.core_clocks.is_empty());
+    }
+
+    #[test]
+    #[ignore = "reads the local processor performance counters"]
+    fn live_processor_clocks() {
+        let mut hardware = Hardware::default();
+        let mut host = HostSample::default();
+        hardware.sample_into(&mut host);
+        assert_eq!(host.freq_mhz, 0);
+        assert!(host.core_clocks.is_empty());
+        std::thread::sleep(Duration::from_millis(1100));
+        hardware.sample_into(&mut host);
+        let populated = host.core_clocks.iter().filter(|&&v| v > 0).count();
+        println!(
+            "Active clocks {populated}/{} logical processors, aggregate {} MHz",
+            host.cores.len(),
+            host.freq_mhz
+        );
+        assert!(host.core_clocks.is_empty() || host.core_clocks.len() == host.cores.len());
+        assert!(host.core_clocks.iter().all(|&mhz| mhz < 100_000));
     }
 
     #[test]

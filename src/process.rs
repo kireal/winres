@@ -109,10 +109,11 @@ pub enum Identity {
 #[derive(Clone, Debug, Default)]
 pub struct Row {
     pub name: String,
+    pub application: Option<std::sync::Arc<str>>,
     pub pid: u32,
-    // Only multi-process groups allocate. Keep the lowest PID above for
-    // identity and icon lookup, and just the other IDs for grouped searches.
-    pub(crate) other_pids: Vec<u32>,
+    // Only groups have members. Indices point into the same snapshot's raw
+    // table so helper names remain searchable without cloning every string.
+    pub(crate) members: Vec<usize>,
     pub started: u64,
     pub parent_pid: u32,
     pub count: u32,
@@ -132,6 +133,10 @@ pub struct Row {
 }
 
 impl Row {
+    pub fn app_name(&self) -> &str {
+        self.application.as_deref().unwrap_or(&self.name)
+    }
+
     pub fn key(&self, grouped: bool) -> Identity {
         if grouped {
             Identity::Group(self.name.to_lowercase())
@@ -153,13 +158,6 @@ impl Row {
                 (Some(a), Some(b)) => Some(a + b),
                 (a, b) => a.or(b),
             }
-        }
-        if other.pid < self.pid {
-            self.other_pids.push(self.pid);
-            self.pid = other.pid;
-            self.started = other.started;
-        } else {
-            self.other_pids.push(other.pid);
         }
         self.count += other.count;
         self.cpu = (self.cpu + other.cpu).min(100.0);
@@ -253,8 +251,9 @@ pub fn take_rows(data: &mut Sample) -> Vec<Row> {
             }
             Row {
                 name: p.name,
+                application: p.application,
                 pid: p.pid,
-                other_pids: Vec::new(),
+                members: Vec::new(),
                 started: p.started,
                 parent_pid: p.parent_pid,
                 count: 1,
@@ -280,20 +279,42 @@ pub fn group(rows: &[Row], engines: &EngineReadings) -> Vec<Row> {
     let mut totals: HashMap<(usize, EngineId), f32> = HashMap::new();
     let mut grouped: Vec<Row> = Vec::new();
     let mut indices = HashMap::new();
-    for row in rows {
-        let index = *indices
-            .entry(row.name.to_lowercase())
-            .or_insert(grouped.len());
+    for (i, row) in rows.iter().enumerate() {
+        let app = row.app_name();
+        let index = *indices.entry(app.to_lowercase()).or_insert(grouped.len());
         if let Some(item) = grouped.get_mut(index) {
             item.merge(row);
+            item.members.push(i);
         } else {
-            grouped.push(row.clone());
+            let mut item = row.clone();
+            item.name = app.to_owned();
+            item.members.push(i);
+            grouped.push(item);
         }
         if let Some(engines) = engines.get(&row.pid) {
             for &(engine, value) in engines {
                 *totals.entry((index, engine)).or_default() += value;
             }
         }
+    }
+    // Prefer the main executable's icon over a helper's, even when the
+    // helper has a lower PID. Keep every identity field from the same row.
+    for item in &mut grouped {
+        let best = item
+            .members
+            .iter()
+            .map(|&i| &rows[i])
+            .min_by_key(|row| {
+                (
+                    !row.name.eq_ignore_ascii_case(&item.name),
+                    row.application.is_some() && row.name != item.name,
+                    row.pid,
+                )
+            })
+            .expect("every group has a member");
+        item.pid = best.pid;
+        item.started = best.started;
+        item.parent_pid = best.parent_pid;
     }
     for ((index, _), usage) in totals {
         let group = &mut grouped[index];
@@ -380,6 +401,7 @@ impl Operator {
 }
 
 enum Term {
+    App(String),
     Text(String),
     Compare(Column, Operator, f64),
 }
@@ -395,37 +417,78 @@ impl Query {
         self.0.is_none()
     }
 
+    pub fn for_app(name: &str) -> String {
+        if name.contains(['"', '\\']) || name.contains(char::is_whitespace) {
+            format!("app:{}", serde_json::to_string(name).unwrap())
+        } else {
+            format!("app:{name}")
+        }
+    }
+
     pub fn matches(&self, row: &Row) -> bool {
+        self.matches_member(row, row)
+    }
+
+    pub fn matches_group(&self, group: &Row, rows: &[Row]) -> bool {
+        // Names and PIDs must refer to the same member. Resource limits
+        // apply to the displayed totals, even when searching by helper.
+        group
+            .members
+            .iter()
+            .any(|&i| self.matches_member(group, &rows[i]))
+    }
+
+    fn matches_member(&self, totals: &Row, member: &Row) -> bool {
         let Some(terms) = &self.0 else { return false };
-        let mut name = None;
-        // All ID constraints must hold for the same member. Resource filters
-        // still apply to the totals shown in the grouped row.
-        std::iter::once(row.pid)
-            .chain(row.other_pids.iter().copied())
-            .any(|pid| {
-                let mut digits = None;
-                terms.iter().all(|term| match term {
-                    Term::Text(t) => {
-                        name.get_or_insert_with(|| row.name.to_lowercase())
-                            .contains(t)
-                            || (t.bytes().all(|b| b.is_ascii_digit())
-                                && digits.get_or_insert_with(|| pid.to_string()).contains(t))
-                    }
-                    Term::Compare(Column::Pid, op, value) => {
-                        op.matches(Column::Pid, f64::from(pid), *value)
-                    }
-                    Term::Compare(col, op, value) => row
-                        .numeric(*col)
-                        .is_some_and(|v| op.matches(*col, v, *value)),
-                })
-            })
+        let (mut app, mut name, mut digits) = (None, None, None);
+        terms.iter().all(|term| match term {
+            Term::App(t) => app.get_or_insert_with(|| member.app_name().to_lowercase()) == t,
+            Term::Text(t) => {
+                name.get_or_insert_with(|| member.name.to_lowercase())
+                    .contains(t)
+                    || (!totals.members.is_empty()
+                        && member.application.is_some()
+                        && app
+                            .get_or_insert_with(|| member.app_name().to_lowercase())
+                            .contains(t))
+                    || (t.bytes().all(|b| b.is_ascii_digit())
+                        && digits
+                            .get_or_insert_with(|| member.pid.to_string())
+                            .contains(t))
+            }
+            Term::Compare(Column::Pid, op, value) => {
+                op.matches(Column::Pid, f64::from(member.pid), *value)
+            }
+            Term::Compare(col, op, value) => totals
+                .numeric(*col)
+                .is_some_and(|v| op.matches(*col, v, *value)),
+        })
     }
 }
 
 fn parse_terms(text: &str) -> Option<Vec<Term>> {
-    let mut words = text.split_whitespace().peekable();
     let mut terms = Vec::new();
+    let mut rest = text.trim_start();
+    // "Show processes" puts the app first. Quoting preserves spaces, double
+    // quotes, and operator characters in actual application names.
+    if let Some(label) = rest.strip_prefix("app:").filter(|s| s.starts_with('"')) {
+        let mut parser = serde_json::Deserializer::from_str(label).into_iter::<String>();
+        let app = parser.next()?.ok()?;
+        rest = &label[parser.byte_offset()..];
+        if app.is_empty() || (!rest.is_empty() && !rest.starts_with(char::is_whitespace)) {
+            return None;
+        }
+        terms.push(Term::App(app));
+    }
+    let mut words = rest.split_whitespace().peekable();
     while let Some(word) = words.next() {
+        if let Some(app) = word.strip_prefix("app:") {
+            if app.is_empty() || app.starts_with('"') {
+                return None;
+            }
+            terms.push(Term::App(app.into()));
+            continue;
+        }
         let field = word.split(['<', '>', '=', '!', ':']).next()?;
         let Some(col) = filter_column(field) else {
             terms.push(Term::Text(word.to_owned()));

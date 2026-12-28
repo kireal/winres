@@ -43,6 +43,9 @@ pub fn sans(size: f32) -> FontId {
 }
 
 pub fn configure(ctx: &egui::Context) {
+    // The chart labels, palette and pixel art all assume dark surfaces.
+    // Choose the theme before customizing it, including on light desktops.
+    ctx.set_theme(Theme::Dark);
     let mut defs = FontDefinitions::default();
     for (name, family, bytes) in [
         (
@@ -82,6 +85,7 @@ pub fn configure(ctx: &egui::Context) {
     visuals.window_corner_radius = CornerRadius::same(3);
     visuals.menu_corner_radius = CornerRadius::same(3);
     visuals.override_text_color = Some(INK);
+    visuals.weak_text_color = Some(DIM);
     visuals.selection.bg_fill = rgb(0x234f63);
     visuals.selection.stroke = Stroke::new(1.5, MINT);
     ctx.set_visuals(visuals);

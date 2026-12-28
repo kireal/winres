@@ -50,6 +50,12 @@ pub fn rate_parts(value: u64) -> (String, &'static str) {
     };
     (format!("{mantissa:.decimals$}"), units[i])
 }
+pub fn cores(value: f32) -> String {
+    format!("{value:.2}")
+        .trim_end_matches('0')
+        .trim_end_matches('.')
+        .to_owned()
+}
 pub fn percent(value: Option<f32>) -> String {
     value.map_or_else(|| DASH.into(), |v| format!("{v:.1}%"))
 }

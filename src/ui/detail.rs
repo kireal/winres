@@ -78,15 +78,45 @@ impl App {
                 (vec2(876.0, 646.0).min(dims), name, g, c)
             }
             Dialog::Settings => (
-                vec2(650.0, 583.0).min(dims),
+                vec2(722.0, 583.0).min(dims),
                 "SETTINGS",
                 Glyph::Settings,
                 MINT,
             ),
+            Dialog::Machine(idx) => (
+                vec2(900., if *idx == 0 { 645. } else { 765. }).min(dims),
+                "MACHINE",
+                Glyph::Computer,
+                VIOLET,
+            ),
+            Dialog::Swarm => (vec2(700., 530.).min(dims), "SWARM", Glyph::Swarm, VIOLET),
+            Dialog::Agents => (
+                vec2(1040., 636.).min(dims),
+                "AGENT BOARD",
+                Glyph::Group,
+                CYAN,
+            ),
+            Dialog::Report => (
+                vec2(1136., 724.).min(dims),
+                "SWARM REPORT",
+                Glyph::Time,
+                MINT,
+            ),
+            Dialog::Recording => (vec2(688., 538.).min(dims), "HISTORY", Glyph::Time, MINT),
+            Dialog::Viewer => (
+                vec2(676., 478.).min(dims),
+                "WEB VIEWER",
+                Glyph::Network,
+                CYAN,
+            ),
             Dialog::Licenses => (vec2(830., 620.).min(dims), "LICENSES", Glyph::List, MINT),
-            Dialog::Process(_) => (
+            Dialog::Process(id) => (
                 vec2(710.0, 478.0).min(dims),
-                "PROCESS DETAILS",
+                if matches!(id, Identity::Group(_)) {
+                    "GROUP DETAILS"
+                } else {
+                    "PROCESS DETAILS"
+                },
                 Glyph::Task,
                 MINT,
             ),
@@ -127,23 +157,107 @@ impl App {
                         }
                         licenses(ui, content.with_min_y(content.top() + 5.));
                     }
+                    Dialog::Machine(idx) => {
+                        self.history_picker(
+                            ui,
+                            rect(inner.right() - RANGE_WIDTH - 50., y - 14., RANGE_WIDTH, 28.),
+                            "swarm-history",
+                        );
+                        let local = self.status(ctx);
+                        if matches!(
+                            self.swarm.details(
+                                ui,
+                                content,
+                                *idx,
+                                &self.history,
+                                self.window,
+                                local
+                            ),
+                            swarm::Action::Manage
+                        ) {
+                            self.dialog = Some(Dialog::Swarm);
+                        }
+                    }
+                    Dialog::Swarm => {
+                        if self.swarm.editor(ui, content, self.schedule.paused) {
+                            self.table.pane = Pane::Swarm;
+                            ui.close();
+                        }
+                    }
+                    Dialog::Agents => {
+                        self.agents.get_or_insert_with(Default::default).show(
+                            ui,
+                            content,
+                            y,
+                            self.private,
+                            self.logo.id(),
+                        );
+                    }
+                    Dialog::Report => {
+                        if matches!(
+                            self.recorder.clear_status(),
+                            Some(crate::archive::ClearStatus::Clearing)
+                        ) {
+                            center(
+                                &p,
+                                content.center().x,
+                                content.center().y,
+                                "Clearing saved history…",
+                                sans(15.),
+                                MINT,
+                            );
+                            ctx.request_repaint_after(Duration::from_millis(150));
+                        } else if self.report.show(
+                            ui,
+                            content,
+                            y,
+                            self.logo.id(),
+                            self.private,
+                            self.recorder.mode,
+                        ) {
+                            self.confirm_clear = false;
+                            self.recorder.dismiss_clear_status();
+                            self.dialog = Some(Dialog::Recording);
+                        }
+                    }
+                    Dialog::Recording => self.recording(ui, content),
+                    Dialog::Viewer => self.viewer.settings(ui, content),
                     Dialog::Settings => {
                         if action(
                             ui,
-                            rect(title.right() + 18., y - 14., 112., 29.),
+                            rect(title.right() + 18., y - 14., 104., 29.),
+                            "Swarm",
+                            Glyph::Swarm,
+                        ) {
+                            self.swarm.edit(None);
+                            self.dialog = Some(Dialog::Swarm);
+                        }
+                        if action(
+                            ui,
+                            rect(title.right() + 130., y - 14., 106., 29.),
+                            "History",
+                            Glyph::Time,
+                        ) {
+                            self.confirm_clear = false;
+                            self.recorder.dismiss_clear_status();
+                            self.dialog = Some(Dialog::Recording);
+                        }
+                        if action(
+                            ui,
+                            rect(title.right() + 244., y - 14., 105., 29.),
+                            "Viewer",
+                            Glyph::Network,
+                        ) {
+                            self.dialog = Some(Dialog::Viewer);
+                        }
+                        if action(
+                            ui,
+                            rect(title.right() + 357., y - 14., 112., 29.),
                             "Licenses",
                             Glyph::List,
                         ) {
                             self.dialog = Some(Dialog::Licenses);
                         }
-                        right(
-                            &p,
-                            inner.right() - 46.0,
-                            y,
-                            format!("WinRes   v{}", env!("CARGO_PKG_VERSION")),
-                            mono(12.5),
-                            MUTED,
-                        );
                         self.settings(ui, content);
                     }
                     Dialog::Process(key) => self.process_detail(ui, content, key),
@@ -234,7 +348,196 @@ impl App {
                 }
             });
         if modal.should_close() {
-            self.dialog = (dialog == Dialog::Licenses).then_some(Dialog::Settings);
+            self.dialog = matches!(
+                dialog,
+                Dialog::Licenses | Dialog::Recording | Dialog::Viewer
+            )
+            .then_some(Dialog::Settings);
+        }
+    }
+
+    fn recording(&mut self, ui: &Ui, r: Rect) {
+        use crate::archive::Mode;
+        let p = ui.painter();
+        let x = r.left();
+        let y = r.top() + 22.;
+        let previous = (self.recorder.mode, self.swarm.background);
+        let mut picked = false;
+        left(p, x, y, "Record on this PC", sans(16.), BRIGHT);
+        for (start, width, label, mode) in [
+            (245., 63., "Off", Mode::Off),
+            (315., 113., "Load only", Mode::Load),
+            (435., 185., "Load + processes", Mode::Processes),
+        ] {
+            if choice(
+                ui,
+                rect(x + start, y - 15., width, 30.),
+                "recording-mode",
+                label,
+                self.recorder.mode == mode,
+            ) {
+                picked = true;
+                self.recorder.set(mode);
+                self.confirm_clear = false;
+            }
+        }
+        let detail = match self.recorder.mode {
+            Mode::Off => {
+                "Recording is off. Saved sessions remain available until you clear history."
+            }
+            Mode::Load => "Keep resource measurements without adding process names to history.",
+            Mode::Processes => {
+                "Sample the five busiest processes per host about every five seconds."
+            }
+        };
+        left(p, x, y + 38., detail, sans(14.), INK);
+        left(p, x, y + 73., "Monitor saved hosts", sans(15.), BRIGHT);
+        for (start, width, label, always) in [
+            (245., 166., "Only in Swarm", false),
+            (418., 202., "While WinRes is open", true),
+        ] {
+            if choice(
+                ui,
+                rect(x + start, y + 58., width, 30.),
+                "monitor-hosts",
+                label,
+                self.swarm.background == always,
+            ) {
+                picked = true;
+                self.swarm.background = always;
+            }
+        }
+        if picked {
+            let mode = self.recorder.mode;
+            self.monitoring_save
+                .apply(previous, (mode, self.swarm.background), |baseline| {
+                    self.swarm.save_monitoring(baseline, mode)
+                });
+        }
+        left(
+            p,
+            x,
+            y + 105.,
+            if self.swarm.background {
+                "SSH starts when WinRes opens and stays active in all views. Pause stops all sampling."
+            } else {
+                "SSH starts in Swarm and stops when you leave. Pause stops all sampling."
+            },
+            sans(12.5),
+            MUTED,
+        );
+        hline(p, x, y + 125., r.width(), LINE);
+        let y = y + 39.;
+        left(p, x, y + 115., "LOCAL SQLITE HISTORY", pixel(21.), BRIGHT);
+        for (i, (name, value)) in [
+            (
+                "CPU, RAM, disk and network",
+                "Minute totals for 30 days, then hourly",
+            ),
+            ("Busiest processes", "Top five names per minute for 7 days"),
+            ("Storage", r"%LOCALAPPDATA%\WinRes\History"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let y = y + 146. + i as f32 * 27.;
+            left(p, x, y, name, sans(13.5), MUTED);
+            right(
+                p,
+                r.right(),
+                y,
+                value,
+                if i == 2 { mono(12.) } else { sans(13.5) },
+                INK,
+            );
+        }
+        left(
+            p,
+            x,
+            y + 228.,
+            "Apps running as your user can read the database. Command lines and SSH keys are excluded.",
+            sans(12.5),
+            MUTED,
+        );
+        hline(p, x, y + 251., r.width(), LINE);
+        left(p, x, y + 278., "AGENT CLI", pixel(21.), BRIGHT);
+        let cmd = r".\WinRes.exe swarm load --since 15m --json";
+        let bar = rect(x, y + 300., r.width() - 118., 34.);
+        field(p, bar, EDGE, INSET);
+        left(p, x + 10., bar.center().y, cmd, mono(13.), MINT);
+        if action(
+            ui,
+            rect(r.right() - 108., y + 300., 108., 34.),
+            "Copy",
+            Glyph::Check,
+        ) {
+            ui.ctx().copy_text(cmd.into());
+        }
+        if let Some(message) = self.monitoring_save.error() {
+            left(p, x, y + 356., message, sans(13.), CORAL);
+        } else if let Some(status) = self.recorder.clear_status() {
+            use crate::archive::ClearStatus;
+            let (message, color) = match status {
+                ClearStatus::Clearing => {
+                    ui.ctx()
+                        .request_repaint_after(std::time::Duration::from_millis(150));
+                    ("Clearing saved history…", MINT)
+                }
+                ClearStatus::Cleared => ("Saved history cleared.", MINT),
+                ClearStatus::Failed => (
+                    "Could not confirm deletion. Check the history folder or other open windows.",
+                    CORAL,
+                ),
+            };
+            left(p, x, y + 356., message, sans(13.), color);
+        } else if let Some(problem) = self.recorder.problem() {
+            left(p, x, y + 356., problem, sans(13.), CORAL);
+        } else {
+            left(
+                p,
+                x,
+                y + 356.,
+                "Reads saved measurements without opening SSH connections.",
+                sans(13.),
+                MUTED,
+            );
+        }
+        let bottom = r.bottom() - 19.;
+        if self.confirm_clear {
+            left(
+                p,
+                x,
+                bottom,
+                "Delete all saved sessions for every host?",
+                sans(13.5),
+                CORAL,
+            );
+            if action(
+                ui,
+                rect(r.right() - 246., bottom - 15., 102., 30.),
+                "Cancel",
+                Glyph::Close,
+            ) {
+                self.confirm_clear = false;
+            }
+            if action(
+                ui,
+                rect(r.right() - 134., bottom - 15., 134., 30.),
+                "Delete all",
+                Glyph::Check,
+            ) {
+                self.report.dismiss();
+                self.byte.forget_archive();
+                self.recorder.clear();
+                self.confirm_clear = false;
+            }
+        } else if action(
+            ui,
+            rect(r.right() - 161., bottom - 15., 161., 30.),
+            "Clear history",
+            Glyph::Close,
+        ) {
+            self.confirm_clear = true;
         }
     }
 
@@ -246,7 +549,7 @@ impl App {
         let row = |name: &str, line: f32| {
             left(p, x, line, name, sans(15.0), INK);
         };
-        row("Refresh interval", y);
+        row("Refresh all hosts", y);
         row("History window", y + 45.0);
         for (i, ms) in CADENCES.into_iter().enumerate() {
             let item = rect(r.right() - 288.0 + i as f32 * 73.0, y - 15.0, 68.0, 30.0);
@@ -284,57 +587,78 @@ impl App {
             self.schedule.gpu_sensors = !self.schedule.gpu_sensors;
             self.monitor.change(self.schedule);
         }
-        let mid = r.center().x;
-        vline(p, mid, y + 196., 42., LINE);
-        if toggle(
-            ui,
-            r.with_max_x(mid - 18.),
-            y + 217.0,
-            "Smooth updates",
-            "Animate charts and meters.",
-            self.motion,
-        ) {
-            self.motion = !self.motion;
+        for (line, name, setting, enabled) in [
+            (
+                y + 207.,
+                "Smooth updates",
+                &mut self.motion_override,
+                &mut self.motion,
+            ),
+            (
+                y + 247.,
+                "Byte reactions",
+                &mut self.reactions_override,
+                &mut self.byte_reactions,
+            ),
+        ] {
+            row(name, line);
+            for (i, (label, value)) in [("System", None), ("On", Some(true)), ("Off", Some(false))]
+                .into_iter()
+                .enumerate()
+            {
+                let item = rect(r.right() - 215. + i as f32 * 73., line - 15., 68., 30.);
+                if choice(ui, item, name, label, *setting == value) {
+                    *setting = value;
+                    *enabled = value.unwrap_or_else(super::preferences::system_motion);
+                }
+            }
         }
-        if toggle(
-            ui,
-            r.with_min_x(mid + 18.),
-            y + 217.0,
-            "Byte reactions",
-            "Follow the pointer and wave on click.",
-            self.byte_reactions,
-        ) {
-            self.byte_reactions = !self.byte_reactions;
-        }
-        let y = y + 54.0;
-        hline(p, x, y + 193.0, r.width(), LINE);
+        left(
+            p,
+            x,
+            y + 275.,
+            "System follows Windows animation settings.",
+            sans(12.7),
+            MUTED,
+        );
+        hline(p, x, y + 292., r.width(), LINE);
+        let y = y + 94.;
         let sharing = self.sample.power.sharing;
         let status = sharing.label();
-        left(p, x, y + 218.0, "HWiNFO", sans(15.0), BRIGHT);
+        left(p, x, y + 216.0, "HWiNFO", sans(15.), BRIGHT);
         right(
             p,
             r.right(),
-            y + 218.0,
+            y + 216.,
             status,
-            mono(13.0),
+            mono(13.),
             match sharing {
                 Sharing::Connected => MINT,
                 Sharing::Denied | Sharing::Running => GOLD,
                 _ => MUTED,
             },
         );
-        left(p, x, y + 242.0, sharing.hint(), sans(13.0), MUTED);
-        hline(p, x, y + 266.0, r.width(), LINE);
-        left(p, x, y + 293.0, "SHORTCUTS", pixel(21.0), BRIGHT);
+        left(p, x, y + 237., sharing.hint(), sans(12.7), MUTED);
+        let y = y + 14.;
+        hline(p, x, y + 240., r.width(), LINE);
+        left(p, x, y + 262., "SHORTCUTS", pixel(21.), BRIGHT);
+        right(
+            p,
+            r.right(),
+            y + 262.,
+            format!("WinRes   v{}", env!("CARGO_PKG_VERSION")),
+            mono(12.5),
+            MUTED,
+        );
         for (i, (key, action)) in [
             ("Space", "Pause or resume"),
             ("1–6", "Open a panel"),
             ("B", "Show or hide Byte"),
             ("Ctrl F", "Filter list"),
-            ("G", "Group by name"),
+            ("G", "Group by app"),
             ("F", "Full list"),
             ("S / R", "Sort / reverse"),
-            ("C", "Containers"),
+            ("C / M", "Containers / Swarm"),
             ("Enter", "Details"),
             ("P", "Always on top"),
             ("F11", "Full screen"),
@@ -344,7 +668,7 @@ impl App {
         .enumerate()
         {
             let x = x + (i % 3) as f32 * (r.width() / 3.0);
-            let y = y + 323.0 + (i / 3) as f32 * 28.0;
+            let y = y + 286.0 + (i / 3) as f32 * 24.0;
             left(p, x, y, key, mono(12.0), MINT);
             left(p, x + 57.0, y, action, sans(12.8), INK);
         }
@@ -353,12 +677,17 @@ impl App {
     fn process_detail(&mut self, ui: &Ui, r: Rect, key: &Identity) {
         let painter = ui.painter().clone();
         let p = &painter;
+        let grouped = matches!(key, Identity::Group(_));
         let Some(row) = self.table.find(key) else {
             center(
                 p,
                 r.center().x,
                 r.center().y,
-                "This process has ended.",
+                if grouped {
+                    "No processes remain in this group."
+                } else {
+                    "This process has ended."
+                },
                 sans(16.0),
                 MUTED,
             );
@@ -367,7 +696,7 @@ impl App {
         let x = r.left();
         let y = r.top() + 27.0;
         let id = if row.count > 1 {
-            format!("{} instances", row.count)
+            format!("{} processes", row.count)
         } else {
             format!("PID {}", row.pid)
         };
@@ -390,8 +719,26 @@ impl App {
             BRIGHT,
             false,
         );
-        let summary = if row.count > 1 {
-            format!("{} threads across all matching executables", row.threads)
+        let summary = if grouped {
+            let mut names: Vec<_> = row
+                .members
+                .iter()
+                .map(|&i| self.table.rows[i].name.as_str())
+                .collect();
+            names.sort_unstable();
+            names.dedup();
+            let more = names.len().saturating_sub(4);
+            names.truncate(4);
+            let suffix = if more == 0 {
+                String::new()
+            } else {
+                format!(" +{more} more")
+            };
+            format!(
+                "{} threads     •     {}{suffix}",
+                cell_text(row, Column::Threads),
+                names.join(", ")
+            )
         } else {
             let created = std::time::UNIX_EPOCH.checked_add(Duration::from_nanos(
                 row.started
@@ -512,8 +859,11 @@ impl App {
         }
         hline(p, x, r.bottom() - 50.0, r.width(), LINE);
         let b = rect(r.right() - 154.0, r.bottom() - 35.0, 154.0, 34.0);
-        let search = action(ui, b, "Filter by name", Glyph::Search);
-        let name = row.name.clone();
+        let search = if grouped {
+            action(ui, b, "Show processes", Glyph::List)
+        } else {
+            action(ui, b, "Filter by name", Glyph::Search)
+        };
         if row.count == 1
             && action(
                 ui,
@@ -525,6 +875,11 @@ impl App {
             ui.ctx().copy_text(row.pid.to_string());
         }
         if search {
+            let name = if grouped {
+                crate::process::Query::for_app(&row.name)
+            } else {
+                row.name.clone()
+            };
             self.table.grouped = false;
             self.table.search(name);
             ui.close();
@@ -532,7 +887,7 @@ impl App {
     }
 }
 
-fn action(ui: &Ui, r: Rect, name: &str, glyph: Glyph) -> bool {
+pub(super) fn action(ui: &Ui, r: Rect, name: &str, glyph: Glyph) -> bool {
     let response = click(ui, r, name);
     let hot = response.hovered() || response.has_focus();
     let painter = ui.painter().clone();
@@ -562,7 +917,12 @@ fn toggle(ui: &Ui, r: Rect, y: f32, name: &str, hint: &str, on: bool) -> bool {
         if hot { BRIGHT } else { INK },
     );
     left(p, r.left(), y + 13.0, hint, sans(12.7), MUTED);
-    let field_r = rect(r.right() - 48.0, y - 10.0, 48.0, 23.0);
+    switch(p, r.right(), y, on);
+    response.clicked()
+}
+
+pub(super) fn switch(p: &Painter, edge: f32, y: f32, on: bool) {
+    let field_r = rect(edge - 48.0, y - 10.0, 48.0, 23.0);
     field(
         p,
         field_r,
@@ -583,7 +943,6 @@ fn toggle(ui: &Ui, r: Rect, y: f32, name: &str, hint: &str, on: bool) -> bool {
     if on {
         Glyph::Check.paint(p, knob.center(), 11.0, INSET);
     }
-    response.clicked()
 }
 
 impl Dashboard<'_> {
@@ -732,20 +1091,26 @@ impl Dashboard<'_> {
         let p = &painter;
         let h = &self.data.host;
         let y = r.top() + 14.0;
-        let subtitle = format!(
-            "{} physical cores    /    {} logical processors",
-            h.physical_cores,
-            h.cores.len()
-        );
         let clock = right(p, r.right(), y, fmt::clock(h.freq_mhz), mono(13.), INK);
-        fit(
-            p,
-            rect(r.left(), y - 11., clock.left() - r.left() - 8., 22.),
-            &subtitle,
-            sans(14.),
-            BRIGHT,
-            false,
-        );
+        // Reserve a fixed slot between the identity and the aggregate clock.
+        // Hovering a logical CPU never moves or covers either label.
+        let slot = rect(r.center().x - 84., y - 12., 264., 24.);
+        let label = rect(r.left(), y - 11., slot.left() - r.left() - 8., 22.);
+        let subtitle = if label.width() >= 300. {
+            format!(
+                "{} physical cores    /    {} logical processors",
+                h.physical_cores,
+                h.cores.len()
+            )
+        } else {
+            format!(
+                "{} cores    /    {} threads",
+                h.physical_cores,
+                h.cores.len()
+            )
+        };
+        fit(p, label, &subtitle, sans(14.), BRIGHT, false);
+        let mut hovered = None;
         let core_r = if let Some(source) = temperature_source {
             fit(
                 p,
@@ -765,30 +1130,9 @@ impl Dashboard<'_> {
             let height = (count as f32 * 20.0)
                 .max(core_r.height())
                 .min(count as f32 * 45.0);
-            let mut hovered = None;
             scroll(ui, core_r, height, |ui, inner| {
-                hovered = core_grid(ui, inner, &h.cores, cols, self.previous_cores, self.tween);
+                hovered = core_grid(ui, inner, h, cols, self.previous_cores, self.tween);
             });
-            if let Some(i) = hovered {
-                let slot = rect(r.center().x - 91., y - 12., 182., 24.);
-                field(p, slot, READOUT_EDGE, rgb(0x17283e));
-                left(
-                    p,
-                    slot.left() + 9.,
-                    y,
-                    format!("Logical CPU {i}"),
-                    sans(13.),
-                    BRIGHT,
-                );
-                right(
-                    p,
-                    slot.right() - 9.,
-                    y,
-                    fmt::percent(Some(h.cores[i])),
-                    mono(13.),
-                    MINT,
-                );
-            }
         } else {
             center(
                 p,
@@ -796,6 +1140,43 @@ impl Dashboard<'_> {
                 core_r.center().y,
                 "Waiting for CPU counters",
                 sans(14.0),
+                MUTED,
+            );
+        }
+        if let Some(i) = hovered {
+            field(p, slot, READOUT_EDGE, rgb(0x17283e));
+            left(
+                p,
+                slot.left() + 9.,
+                y,
+                format!("Logical CPU {i}"),
+                sans(13.),
+                BRIGHT,
+            );
+            right(
+                p,
+                slot.left() + 169.,
+                y,
+                fmt::percent(Some(h.cores[i])),
+                mono(13.),
+                MINT,
+            );
+            right(
+                p,
+                slot.right() - 9.,
+                y,
+                fmt::clock(h.core_clocks.get(i).copied().unwrap_or_default()),
+                mono(12.),
+                INK,
+            );
+        }
+        if r.width() >= 744. && h.freq_mhz > 0 {
+            right(
+                p,
+                clock.left() - 10.,
+                y,
+                "Est. active clock",
+                sans(12.),
                 MUTED,
             );
         }

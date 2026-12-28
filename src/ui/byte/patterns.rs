@@ -207,30 +207,112 @@ pub(super) enum Target {
 }
 
 impl Target {
-    pub(super) fn parse(input: &str) -> Option<Self> {
-        let lower = input.to_lowercase();
+    /// Remove the executable before parsing the resource and time window.
+    /// Otherwise "CPU for GPU Worker.exe" can turn into a GPU question.
+    /// Only infer a bare name from the observed report or explicit syntax.
+    pub(super) fn extract(
+        input: &str,
+        reports: &crate::patterns::Reports,
+    ) -> Option<(Self, String)> {
+        let lower = input.trim().trim_end_matches(['?', '!']).to_lowercase();
+        let named = |name: &str, rest: String| {
+            let name = name.trim();
+            let name = stem(name);
+            (!name.is_empty()).then(|| (Self::Name(name.to_owned()), rest))
+        };
+        if let Some((before, rest)) = lower.split_once(['"', '“'])
+            && let Some((name, after)) = rest.split_once(['"', '”'])
+        {
+            return named(name, format!("{before} app {after}"));
+        }
         let mut words = lower
             .split(|c: char| !c.is_alphanumeric())
             .filter(|s| !s.is_empty());
         if words.any(|w| w == "pid")
             && let Some(pid) = words.next().and_then(|s| s.parse().ok())
         {
-            return Some(Self::Pid(pid));
+            return Some((Self::Pid(pid), lower));
         }
-        let end = lower.find(".exe")? + 4;
-        let name = lower[..end]
-            .rsplit_once('"')
-            .map(|(_, s)| s)
-            .or_else(|| lower[..end].split_whitespace().next_back())?;
-        Some(Self::Name(name.to_string()))
+
+        // Only strip an actual duration, leaving digits in app names intact.
+        let mut subject = lower.as_str();
+        if let Some((start, tail)) = lower.rsplit_once(' ') {
+            let suffix = tail.trim_start_matches(|c: char| c.is_ascii_digit());
+            if suffix.len() < tail.len()
+                && matches!(
+                    suffix,
+                    "m" | "h" | "min" | "mins" | "hr" | "hrs" | "s" | "d"
+                )
+            {
+                subject = start.trim_end();
+            } else if matches!(
+                tail,
+                "minutes"
+                    | "minute"
+                    | "min"
+                    | "mins"
+                    | "hr"
+                    | "hrs"
+                    | "hour"
+                    | "hours"
+                    | "days"
+                    | "day"
+                    | "seconds"
+                    | "second"
+            ) && let Some((base, n)) = start.rsplit_once(' ')
+                && n.parse::<u64>().is_ok()
+            {
+                subject = base.trim_end();
+            }
+        }
+        let span = &lower[subject.len()..];
+        if let Some((resource, name)) = subject.split_once(" for ")
+            && !matches!(
+                name,
+                "last" | "the last" | "past" | "the past" | "an hour" | "the hour" | "all apps"
+            )
+            && !name.starts_with("the last ")
+            && !name.starts_with("the past ")
+            && !resource.is_empty()
+        {
+            return named(name, format!("{resource} app{span}"));
+        }
+        let known = || reports.iter().flat_map(|r| &r.findings);
+        if known().any(|f| stem(&f.name.to_lowercase()) == stem(subject)) {
+            return named(subject, format!("app{span}"));
+        }
+        // Preserve short questions such as "chrome.exe CPU 15m". Prefer
+        // the longest observed name before falling back to a single token.
+        if let Some(suffix) = subject.find(".exe") {
+            let end = suffix + 4;
+            let prefix = &subject[..end];
+            let n = known()
+                .map(|f| f.name.to_lowercase())
+                .filter(|s| {
+                    prefix.strip_suffix(s.as_str()).is_some_and(|before| {
+                        before.is_empty() || before.ends_with(char::is_whitespace)
+                    })
+                })
+                .map(|s| s.len())
+                .max()
+                .or_else(|| prefix.split_whitespace().next_back().map(str::len))?;
+            let (before, name) = prefix.split_at(end - n);
+            return named(name, format!("{before} app {}", &lower[end..]));
+        }
+        None
     }
 
     fn matches(&self, f: &Finding) -> bool {
         match self {
             Self::Pid(pid) => f.pid == *pid,
-            Self::Name(name) => &f.name.to_lowercase() == name,
+            Self::Name(name) => stem(&f.name.to_lowercase()) == name,
         }
     }
+}
+
+// Call only on normalized, lowercase executable names.
+fn stem(name: &str) -> &str {
+    name.strip_suffix(".exe").unwrap_or(name).trim_end()
 }
 
 pub(super) fn pick(
@@ -419,6 +501,49 @@ mod tests {
             "overall RAM growth",
         ] {
             assert_eq!(parse(q), None, "{q}");
+        }
+    }
+
+    #[test]
+    fn byte_separates_spaced_names_from_metrics_and_duration() {
+        let ctx = eframe::egui::Context::default();
+        let mut byte = super::super::Byte::new(&ctx, true, 900);
+        byte.set_patterns(crate::patterns::WINDOWS.map(|_| Report {
+            findings: vec![
+                finding("Other.exe", SustainedCpu { mean: 30. }),
+                Finding {
+                    pid: 303,
+                    ..finding("GPU Worker 2.exe", SustainedCpu { mean: 22. })
+                },
+            ],
+            ..Default::default()
+        }));
+        for question in [
+            "CPU for GPU Worker 2 30m",
+            "GPU Worker 2.exe CPU 30m",
+            "CPU for “GPU Worker 2.exe” 30 minutes",
+            "GPU Worker 2 30m",
+            "CPU for GpU WoRker 2.exe 30m?",
+        ] {
+            byte.draft = question.into();
+            byte.ask();
+            assert_eq!(byte.window, 1800);
+            assert!(
+                byte.speech.text.contains("GPU Worker 2.exe"),
+                "{question}: {}",
+                byte.speech.text
+            );
+        }
+        for question in [
+            "CPU for the last 30 minutes",
+            "network for 15m",
+            "top apps",
+            "growing memory",
+        ] {
+            assert!(
+                Target::extract(question, &byte.processes).is_none(),
+                "{question}"
+            );
         }
     }
 

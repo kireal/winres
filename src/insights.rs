@@ -256,7 +256,7 @@ struct Observation {
     at: Instant,
     baseline: bool,
     values: [Option<f64>; 9],
-    actors: [Option<Actor>; 6],
+    actors: [Option<Actor>; 7],
     cpu_c: Option<f32>,
     gpu_c: Option<f32>,
     meter: Meter,
@@ -270,7 +270,7 @@ impl Observation {
         let gpu = s.gpu.adapters.first();
         let (rail, watts) = s.power_reading();
         let mut values = [None; 9];
-        let mut actors: [Option<Actor>; 6] = std::array::from_fn(|_| None);
+        let mut actors: [Option<Actor>; 7] = std::array::from_fn(|_| None);
         if ready {
             let disk = &h.disk;
             let net = &h.network;
@@ -289,7 +289,7 @@ impl Observation {
             // Attribute an observation to the busiest *single* matching
             // process. The caller never infers causation or a process's
             // direction of network flow from its combined send/receive count.
-            let mut best: [Option<(&str, f64)>; 6] = [None; 6];
+            let mut best: [Option<(&str, f64)>; 7] = [None; 7];
             if h.processes_valid {
                 for p in &h.processes {
                     if p.pid == 0 || p.name.is_empty() {
@@ -304,6 +304,9 @@ impl Observation {
                     consider(2, p.memory as f64);
                     if p.rates_valid {
                         consider(0, p.cpu_pct as f64);
+                        if let Some(rate) = p.network_bps {
+                            consider(6, rate as f64);
+                        }
                         if p.disk_specific {
                             consider(4, p.read_bps as f64);
                             consider(5, p.write_bps as f64);
@@ -469,6 +472,37 @@ impl Journal {
     pub fn latest(&self) -> Option<Instant> {
         self.records.back().map(|r| r.at)
     }
+    /// Match the chart's actual observation. A nearby sample, or another
+    /// GPU at the same timestamp, is never evidence about the selected peak.
+    pub(crate) fn spike_actor(&self, spike: &crate::history::Spike) -> Option<&Actor> {
+        use crate::history::Metric;
+        let index = self.records.partition_point(|row| row.at < spike.at);
+        let row = self.records.get(index)?;
+        if row.at != spike.at || row.baseline {
+            return None;
+        }
+        let topic = match spike.metric {
+            Metric::Cpu => Cpu,
+            Metric::Gpu(id) if row.gpu == Some(id) => Gpu,
+            Metric::Read => Read,
+            Metric::Write => Write,
+            Metric::Download => Download,
+            Metric::Upload => Upload,
+            _ => return None,
+        };
+        if row.value(topic)? as f32 != spike.value {
+            return None;
+        }
+        if matches!(topic, Download | Upload) {
+            // nettop exposes an independently sampled combined rate, never
+            // the contributor to just one direction. Ignore background noise.
+            return row.actors[6]
+                .as_ref()
+                .filter(|a| a.value >= spike.value as f64 * 0.10);
+        }
+        row.actor(topic)
+    }
+
     pub fn report(&self, seconds: u64) -> Report {
         let Some(end) = self.latest() else {
             return Report::default();

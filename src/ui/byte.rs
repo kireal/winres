@@ -3,6 +3,8 @@
 mod containers;
 mod patterns;
 mod scene;
+mod spike;
+pub(super) mod swarm;
 mod voice;
 use super::{format as fmt, glyph::Glyph, style::*};
 use crate::insights::{Finding, Journal, Pattern, Report, Topic};
@@ -19,6 +21,26 @@ pub fn input_id() -> Id {
     Id::unique("byte-question")
 }
 
+fn prompt(ui: &Ui, p: &Painter, r: Rect, label: &str, active: bool) -> bool {
+    let res = click(ui, r, ("byte-prompt", label));
+    let hot = active || res.hovered() || res.has_focus();
+    field(
+        p,
+        r,
+        if hot { VIOLET } else { EDGE },
+        if hot { rgb(0x292748) } else { RAISED },
+    );
+    center(
+        p,
+        r.center().x,
+        r.center().y,
+        label,
+        sans(12.),
+        if hot { BRIGHT } else { INK },
+    );
+    res.clicked()
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Conversation {
     Auto,
@@ -26,6 +48,7 @@ enum Conversation {
     Question(Ask),
     Patterns(Query, Option<ProcessKey>),
     NoProcessMatch,
+    Swarm(swarm::Question),
 }
 
 // A refreshed list can reorder or change values. Follow a reading by
@@ -38,6 +61,9 @@ fn process_key(f: &ProcessFinding) -> ProcessKey {
 
 pub struct Byte {
     pub enabled: bool,
+    pub(super) archive_enabled: bool,
+    pub(super) input_changed: bool,
+    pub(super) focus_question: bool,
     pub window: u64,
     pub journal: Journal,
     report: Report,
@@ -45,6 +71,7 @@ pub struct Byte {
     pattern_rows: Vec<usize>,
     show_patterns: bool,
     containers: Option<containers::Summary>,
+    swarm: Option<swarm::State>,
     scene: scene::Scene,
     draft: String,
     last: Option<Instant>,
@@ -75,6 +102,9 @@ impl Byte {
     pub fn new(ctx: &Context, enabled: bool, window: u64) -> Self {
         Self {
             enabled,
+            archive_enabled: false,
+            input_changed: false,
+            focus_question: false,
             window,
             journal: Journal::default(),
             report: Report::default(),
@@ -82,6 +112,7 @@ impl Byte {
             pattern_rows: Vec::new(),
             show_patterns: false,
             containers: None,
+            swarm: None,
             scene: scene::Scene::new(ctx),
             draft: String::new(),
             last: None,
@@ -94,6 +125,14 @@ impl Byte {
         }
     }
 
+    pub(super) fn private_input(&self) -> bool {
+        self.input_changed || !self.draft.is_empty()
+    }
+
+    pub(super) fn open_patterns(&mut self) {
+        self.ask_patterns(Query::Patterns, None);
+    }
+
     pub(super) fn set_patterns(&mut self, reports: Reports) {
         self.processes = reports;
         self.update_patterns();
@@ -101,7 +140,9 @@ impl Byte {
 
     fn update_patterns(&mut self) {
         let mut pinned = None;
-        if let Conversation::Patterns(query, id) = self.talk {
+        if self.swarm.is_none()
+            && let Conversation::Patterns(query, id) = self.talk
+        {
             // When a question has an answer, do not switch processes on a
             // refresh. A question asked during warm-up can still get one.
             pinned = id.or_else(|| patterns::pick(self.process_report(), query, None, None));
@@ -178,7 +219,15 @@ impl Byte {
 
     fn speak(&mut self, choice: Conversation) {
         self.talk = choice;
+        if let Some(state) = &self.swarm {
+            self.speech = match choice {
+                Conversation::Swarm(q) => state.answer(q),
+                _ => state.auto(self.next),
+            };
+            return;
+        }
         self.speech = match choice {
+            Conversation::Swarm(_) => voice::answer(Ask::Recap, &self.report, None),
             Conversation::Auto => match CHATTER[self.next % CHATTER.len()] {
                 Some(ask) => voice::answer(ask, &self.report, None),
                 None => patterns::answer(Query::Patterns, self.process_report(), self.next / 5),
@@ -220,6 +269,11 @@ impl Byte {
 
     fn cycle(&mut self) {
         self.turn = 0.;
+        if self.swarm.is_some() {
+            self.next = self.next.wrapping_add(1);
+            self.speak(Conversation::Auto);
+            return;
+        }
         let previous = self.speech.text.clone();
         for _ in 0..CHATTER.len() {
             self.next = self.next.wrapping_add(1);
@@ -305,7 +359,15 @@ impl Byte {
         if self.draft.trim().is_empty() {
             return;
         }
-        let (ask, span) = voice::parse(&self.draft);
+        if self.swarm.is_some() {
+            self.ask_swarm();
+            return;
+        }
+        let target = patterns::Target::extract(&self.draft, &self.processes);
+        let subject = target
+            .as_ref()
+            .map_or(self.draft.as_str(), |(_, text)| text);
+        let (ask, span) = voice::parse(subject);
         let (pattern, target) = match ask {
             Ask::Containers(_)
             | Ask::Window
@@ -314,9 +376,9 @@ impl Byte {
             | Ask::PowerDraw { .. }
             | Ask::Energy => (None, None),
             _ => {
-                let target = patterns::Target::parse(&self.draft);
-                let query = patterns::parse(&self.draft)
-                    .or_else(|| target.as_ref().map(|_| patterns::target_query(&self.draft)));
+                let query = patterns::parse(subject)
+                    .or_else(|| target.as_ref().map(|_| patterns::target_query(subject)));
+                let target = target.map(|(who, _)| who);
                 (query, target)
             }
         };
@@ -332,7 +394,8 @@ impl Byte {
     }
 
     pub fn draw(&mut self, ui: &mut Ui, r: Rect, reactions: bool, paused: bool) -> bool {
-        if !ui.input(|i| i.pointer.primary_down()) {
+        self.poll_archive(ui.ctx());
+        if self.swarm.is_none() && !ui.input(|i| i.pointer.primary_down()) {
             self.refresh();
         }
         let tight = r.height() < 690.0;
@@ -345,11 +408,19 @@ impl Byte {
         let y = r.top() + head / 2.;
         Glyph::Talk.paint(&p, pos2(x + 10.0, y), 21.0, VIOLET);
         let title = left(&p, x + 29.0, y, "BYTE", pixel(25.), BRIGHT);
+        let point = super::chart::marker::current(ui.ctx()).filter(|p| !p.foreground);
+        let heading = point.map(|mark| spike::caption(mark, paused));
         left(
             &p,
             title.right() + 11.,
             y + 1.,
-            "Activity guide",
+            heading.as_deref().unwrap_or(if self.archive_visible() {
+                "Private · Swarm"
+            } else if self.swarm.is_some() {
+                "Swarm guide"
+            } else {
+                "Activity guide"
+            }),
             sans(13.0),
             MUTED,
         );
@@ -367,14 +438,28 @@ impl Byte {
             scene_width,
             (scene_width * 56. / 160.).round(),
         );
-        if self
-            .scene
-            .show(ui, scene, self.speech.pose, &self.report, reactions, paused)
-            && self.talk == Conversation::Auto
+        if self.scene.show(
+            ui,
+            scene,
+            if point.is_some() { 1 } else { self.speech.pose },
+            self.swarm
+                .as_ref()
+                .map_or(&self.report, |state| &state.scene),
+            reactions,
+            paused,
+        ) && self.talk == Conversation::Auto
         {
             self.cycle();
         }
-        let bubble = rect(x, scene.bottom() + 10., w, if tight { 70. } else { 85. });
+        // Leave five live readings in reach, then give longer Swarm answers more room.
+        let bubble_h = if self.swarm.is_some() {
+            (r.height() * 0.18).round().clamp(92., 148.)
+        } else if tight {
+            70.
+        } else {
+            85.
+        };
+        let bubble = rect(x, scene.bottom() + 10., w, bubble_h);
         let next = click(ui, bubble, "next-tip");
         let bg = rgb(0x212442);
         let line = if next.hovered() {
@@ -411,7 +496,9 @@ impl Byte {
             .shrink2(vec2(11.0, 6.0))
             .with_max_x(bubble.right() - 22.);
         let mut size = if tight { 13. } else { 14. };
-        let line = if paused {
+        let line = if let Some(mark) = point {
+            self.describe(mark)
+        } else if paused && !self.archive_visible() {
             format!(
                 "At pause • {}",
                 self.speech
@@ -433,7 +520,12 @@ impl Byte {
             // Keep the full explanation available on hover.
             let mut job =
                 epaint::text::LayoutJob::simple(line.clone(), sans(size), BRIGHT, area.width());
-            job.wrap.max_rows = if tight { 3 } else { 4 };
+            job.wrap.max_rows = galley
+                .rows
+                .iter()
+                .take_while(|row| row.rect().bottom() <= area.height())
+                .count()
+                .max(1);
             galley = p.layout_job(job);
         }
         p.with_clip_rect(area).galley(
@@ -469,6 +561,16 @@ impl Byte {
         self.question(ui, &p, input);
 
         let mut y = input.bottom() + if tight { 5. } else { 8. };
+        if self.swarm.is_some() {
+            self.swarm_details(
+                ui,
+                &p,
+                Rect::from_min_max(pos2(x, y), pos2(right_edge, r.bottom() - 12.)),
+                tight,
+                paused,
+            );
+            return hide;
+        }
         {
             let cell_width = (w + 5.) / 3.;
             for (i, (ask, label)) in [
@@ -480,24 +582,13 @@ impl Byte {
             .enumerate()
             {
                 let cell = rect(x + i as f32 * cell_width, y, cell_width - 5., 23.);
-                let res = click(ui, cell, ("prompt", i));
-                let hot =
-                    res.hovered() || res.has_focus() || self.talk == Conversation::Question(ask);
-                field(
+                if prompt(
+                    ui,
                     &p,
                     cell,
-                    if hot { VIOLET } else { EDGE },
-                    if hot { rgb(0x292748) } else { RAISED },
-                );
-                center(
-                    &p,
-                    cell.center().x,
-                    cell.center().y,
                     label,
-                    sans(12.0),
-                    if hot { BRIGHT } else { INK },
-                );
-                if res.clicked() {
+                    self.talk == Conversation::Question(ask),
+                ) {
                     self.show_patterns = false;
                     self.reset_scroll = true;
                     self.speak(Conversation::Question(ask));
@@ -544,12 +635,12 @@ impl Byte {
             &p,
             right_edge,
             y,
-            if paused { "At pause" } else { "Local only" },
+            if paused { "At pause" } else { "In memory" },
             sans(12.5),
             MUTED,
         );
         ui.interact(info.expand(3.),ui.scope_id().with("about-byte"),Sense::hover())
-            .on_hover_text("Byte uses local rules and records up to one hour in memory. Gaps and pauses are excluded. No data is sent or saved. Energy and traffic are integrated estimates.");
+            .on_hover_text("Byte analyzes up to an hour in memory, excluding pauses and gaps. Energy and traffic are estimates. You can manage optional recording and sharing in Settings.");
         hline(&p, x, y + 13., w, LINE);
         let y = y + 13.;
         let heading = if tight { 16. } else { 22. };
@@ -646,7 +737,14 @@ impl Byte {
         let input = TextEdit::singleline(&mut self.draft)
             .id(input_id())
             .char_limit(120)
-            .hint_text(RichText::new("Ask Byte about this PC…").color(MUTED))
+            .hint_text(
+                RichText::new(if self.swarm.is_some() {
+                    "Ask Byte about Swarm…"
+                } else {
+                    "Ask Byte about this PC…"
+                })
+                .color(MUTED),
+            )
             .desired_width(r.width() - 50.)
             .font(sans(13.5))
             .text_color(INK)
@@ -656,11 +754,23 @@ impl Byte {
             rect(r.left() + 10., r.center().y - 10., r.width() - 45., 20.),
             input,
         );
+        // Floating panels have an invisible sizing pass. Focus the field
+        // only once it can receive text, after the modal registers its layer.
+        if self.focus_question && response.enabled() && ui.is_visible() {
+            self.focus_question = false;
+            response.request_focus();
+        }
+        // A paste and Enter can edit and clear a draft within one pass.
+        self.input_changed |= response.changed();
         let enter = response.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
         if response.lost_focus() && ui.input(|i| i.key_pressed(Key::Escape)) {
             self.draft.clear();
         }
-        response.on_hover_text("Try “which apps are growing?”, “CPU bursts”, “patterns 30m”, an .exe name or a PID. Questions stay on this PC.");
+        response.on_hover_text(if self.swarm.is_some() {
+            "Live · CPU for Python now, headroom, RAM. History · recap 30m, disk peak, efficiency 7d. Agents · who started Python, agent board, where to run 4 agents. Swarm questions and private answers pause viewer sharing."
+        } else {
+            "Try “which apps are growing?”, “CPU bursts”, “patterns 30m”, an app name or a PID. Typing pauses viewer sharing. Answers can appear in the viewer."
+        });
         let send = click(ui, submit, "ask-byte");
         let color = if send.hovered() || !self.draft.is_empty() {
             MINT
@@ -670,9 +780,14 @@ impl Byte {
         Glyph::Send.paint(p, submit.center(), 15., color);
         if send.on_hover_text("Ask Byte  [Enter]").clicked() || enter {
             if self.draft.trim().is_empty() {
-                self.speak(Conversation::Question(Ask::Help));
+                self.speak(if self.swarm.is_some() {
+                    Conversation::Swarm(swarm::Question::Help)
+                } else {
+                    Conversation::Question(Ask::Help)
+                });
             } else {
                 self.ask();
+                ui.ctx().request_repaint();
             }
             ui.memory_mut(|m| m.surrender_focus(input_id()));
         }

@@ -1,0 +1,44 @@
+:root { color-scheme: dark; font: 14px -apple-system, system-ui, sans-serif; background: #080e1a; color: #ebf2ff; }
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; height: 100vh; height: 100dvh; display: flex; flex-direction: column; }
+header { display: flex; align-items: center; gap: 1rem; min-height: 3.5rem; padding: .45rem 1rem; border-bottom: 1px solid #28344b; background: #10192b; }
+strong, output, small { font-family: ui-monospace, monospace; }
+strong { letter-spacing: .05em; font-size: 1.15em; }
+strong span, .live { color: #51eeb4; }
+output { font-size: .88em; }
+.spacer { flex: 1; }
+small, p { color: #b2c4dc; }
+button, input { background: #18253c; color: inherit; border: 1px solid #415371; border-radius: 5px; padding: .56rem .8rem; font: inherit; }
+button { cursor: pointer; }
+button:hover { border-color: #51eeb4; }
+main { min-height: 0; display: flex; overflow: auto; flex: 1; }
+section { width: min(31rem, 94vw); background: #10192b; margin: auto; padding: 1.35rem; border: 1px solid #28344b; border-radius: .6rem; }
+h1 { font-size: 1.25rem; margin: 0; }
+p { line-height: 1.55; margin: .65rem 0 0; }
+#unlock { display: flex; gap: .5rem; flex-wrap: wrap; margin-top: 1rem; }
+label { width: 100%; }
+input { flex: 1; min-width: 7rem; }
+#connect { color: #51eeb4; border-color: #32745f; }
+#image { margin: auto; flex: none; max-width: 100%; max-height: 100%; user-select: none; }
+#image.full { max-width: none; max-height: none; }
+#hint { display: none; }
+@media (max-width: 540px) {
+  header { gap: .45rem; padding: .35rem .65rem; }
+  output span { display: none; }
+  small { white-space: nowrap; }
+  button { min-height: 2.8rem; }
+  section { padding: 1rem; }
+}
+@media (max-width: 540px) and (orientation: portrait) {
+  main { flex-direction: column; }
+  #image:not(.full) { margin-bottom: 0; max-height: calc(100% - 4rem); }
+  #image:not([hidden]):not(.full) + #hint {
+    display: block; flex: none; font-size: .93rem; text-align: center;
+    margin: .9rem auto auto; padding: 0 .75rem;
+  }
+}
+@media (max-height: 500px) {
+  header { min-height: 2.4rem; padding-block: .2rem; }
+  button { padding: .28rem .65rem; }
+}

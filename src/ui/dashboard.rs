@@ -328,22 +328,34 @@ impl Dashboard<'_> {
         let area = r.with_min_y(y + 10.).with_max_y(r.bottom() + 3.);
         let hovered = thread_meters(ui, area, &data.cores, self.previous_cores, self.tween);
         if let Some(i) = hovered {
-            left(
-                p,
-                r.left(),
-                y,
-                format!("Logical CPU {i:02}"),
-                mono(12.),
-                BRIGHT,
-            );
+            let short = r.width() < 430. && !data.core_clocks.is_empty();
+            let label = if short {
+                format!("CPU {i:02}")
+            } else {
+                format!("Logical CPU {i:02}")
+            };
+            left(p, r.left(), y, label, mono(12.), BRIGHT);
             right(
                 p,
-                r.left() + 163.,
+                r.left() + if short { 109. } else { 163. },
                 y,
                 fmt::percent(Some(data.cores[i])),
                 mono(12.5),
                 core_color(data.cores[i]),
             );
+            // Keep the graph readout and its peak/average columns fixed.
+            if r.width() >= 352.
+                && let Some(&mhz) = data.core_clocks.get(i).filter(|&&mhz| mhz > 0)
+            {
+                right(
+                    p,
+                    r.left() + if short { 174. } else { 234. },
+                    y,
+                    fmt::clock(mhz),
+                    mono(12.),
+                    INK,
+                );
+            }
         } else {
             left(p, r.left(), y, "Load per thread", sans(13.), INK);
         }
@@ -704,7 +716,7 @@ pub fn reading(
 pub fn core_grid(
     ui: &Ui,
     area: Rect,
-    cores: &[f32],
+    host: &crate::telemetry::host::HostSample,
     cols: usize,
     previous: &[f32],
     tween: f32,
@@ -712,6 +724,7 @@ pub fn core_grid(
     let p = ui.painter().with_clip_rect(area);
     let cursor = inspect_pointer(ui, area);
     let mut hovered = None;
+    let cores = &host.cores;
     let rows = cores.len().div_ceil(cols).max(1);
     let row_h = area.height() / rows as f32;
     let spacing = if area.width() / cols as f32 > 71.0 {
@@ -720,6 +733,7 @@ pub fn core_grid(
         7.0
     };
     let pitch = (area.width() + spacing) / cols as f32;
+    let clocks = pitch - spacing >= 175. && host.core_clocks.iter().any(|&v| v > 0);
     for (i, &pct) in cores.iter().enumerate() {
         let x = area.left() + pitch * (i / rows) as f32;
         let y = area.top() + row_h * ((i % rows) as f32 + 0.5);
@@ -757,6 +771,13 @@ pub fn core_grid(
                 if pct > 0.1 { INK } else { DIM },
             );
         }
+        let tail = if clocks {
+            let mhz = host.core_clocks.get(i).copied().unwrap_or_default();
+            right(&p, end - tail - 5., y, fmt::clock(mhz), mono(11.), MUTED);
+            tail + 65.
+        } else {
+            tail
+        };
         let h = (row_h * 0.48).clamp(5.0, 12.0);
         let range = end - tail - start;
         if range >= 14.0 {

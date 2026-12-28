@@ -322,7 +322,7 @@ pub(super) fn event(f: &Finding) -> (String, String) {
         ),
         Pattern::Burst { multiple } => (
             format!("{subject} burst"),
-            format!("{}   ·   {}", value, mult(multiple)),
+            format!("{} · {}", value, mult(multiple)),
         ),
         Pattern::MemoryChange { bytes } => (
             "RAM change".to_owned(),
@@ -339,7 +339,7 @@ pub(super) fn event(f: &Finding) -> (String, String) {
                 format!("{subject} peak")
             };
             let detail = if let Some(name) = &actor {
-                format!("{value}   ·   {name}")
+                format!("{value} · {name}")
             } else {
                 value
             };
@@ -354,7 +354,7 @@ pub(super) fn event(f: &Finding) -> (String, String) {
     (
         title,
         if let Some(name) = lead {
-            format!("{detail}   ·   {name}")
+            format!("{detail} · {name}")
         } else {
             detail
         },

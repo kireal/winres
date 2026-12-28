@@ -139,7 +139,7 @@ enum Line {
 
 #[derive(Default)]
 pub(super) struct View {
-    engines: Vec<Engine>,
+    pub(super) engines: Vec<Engine>,
     lines: Vec<Line>,
     total: usize,
     matching: usize,
@@ -344,45 +344,20 @@ impl View {
         expanded: &mut bool,
         paused: bool,
         loading: bool,
-    ) -> bool {
+    ) -> super::Pane {
         let p = ui.painter().clone();
         let y = r.center().y;
-        let x = r.left() + 16.;
-        Glyph::Container.paint(&p, pos2(x + 11., y), 24., CYAN);
-        let title = left(&p, x + 32., y, "CONTAINERS", pixel(25.), BRIGHT);
         let count = if self.filter.trim().is_empty() {
             self.total.to_string()
         } else {
             format!("{} / {}", self.matching, self.total)
         };
-        let badge = rect(
-            title.right() + 10.,
-            y - 11.,
-            count.len() as f32 * 8. + 16.,
-            22.,
-        );
-        field(&p, badge, EDGE, RAISED);
-        center(&p, badge.center().x, y, count, mono(12.5), INK);
-        let back = rect(badge.right() + 12., y - 15., 112., 30.);
-        let response = click(ui, back, "containers-processes");
-        let hot = response.hovered() || response.has_focus();
-        field(
-            &p,
-            back,
-            if hot { MINT } else { EDGE },
-            if hot { rgb(0x163a3a) } else { RAISED },
-        );
-        Glyph::Task.paint(&p, pos2(back.left() + 18., y), 16., MINT);
-        left(
-            &p,
-            back.left() + 34.,
-            y,
-            "Processes",
-            sans(13.),
-            if hot { BRIGHT } else { INK },
-        );
-        let switch = response.on_hover_text("Show processes  [C]").clicked();
-
+        let unit = if count == "1" {
+            "container"
+        } else {
+            "containers"
+        };
+        let (switch, tabs_end) = super::tabs::show(ui, r, super::Pane::Containers, &count, unit);
         let toggle = rect(r.right() - 47., y - 15., 32., 30.);
         let icon = if *expanded {
             Glyph::Shrink
@@ -399,16 +374,18 @@ impl View {
         ) {
             *expanded = !*expanded;
         }
-        let w = (r.width() * 0.27).clamp(264., 380.);
+        let w = (r.width() * 0.27)
+            .clamp(264., 380.)
+            .min(toggle.left() - tabs_end - 18.);
         let search = rect(toggle.left() - 8. - w, y - 15., w, 30.);
-        if (paused || loading) && search.left() - back.right() > 110. {
+        if (paused || loading) && search.left() - tabs_end > 110. {
             let (icon, title, color) = if paused {
                 (Glyph::Pause, "Paused", GOLD)
             } else {
                 (Glyph::Time, "Checking…", MUTED)
             };
-            icon.paint(&p, pos2(back.right() + 22., y), 14., color);
-            left(&p, back.right() + 34., y, title, sans(12.5), color);
+            icon.paint(&p, pos2(tabs_end + 22., y), 14., color);
+            left(&p, tabs_end + 34., y, title, sans(12.5), color);
         }
         let focused = self.focus || ui.memory(|m| m.has_focus(search_id()));
         field(&p, search, if focused { MINT } else { EDGE }, INSET);
@@ -529,7 +506,7 @@ impl View {
         expanded: &mut bool,
         paused: bool,
         loading: bool,
-    ) -> bool {
+    ) -> super::Pane {
         if self.details_open
             && ui.input(|i| i.pointer.any_pressed() || i.smooth_scroll_delta.y != 0.)
         {
