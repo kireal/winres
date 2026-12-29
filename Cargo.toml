@@ -1,6 +1,6 @@
 [package]
 name = "winres"
-version = "0.5.0"
+version = "0.6.1"
 edition = "2024"
 rust-version = "1.95"
 description = "A pixel-art system monitor for Windows"
@@ -12,6 +12,7 @@ default-run = "winres"
 
 [dependencies]
 eframe = { version = "0.38.1", default-features = false, features = ["default_fonts", "glow", "clipboard"] }
+raw-window-handle = "0.6"
 png = "0.18"
 flate2 = "1"
 serde = { version = "1", features = ["derive"] }

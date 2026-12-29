@@ -11,6 +11,10 @@ use std::{
 const APP_ID: i64 = 0x4d52_5331;
 const VERSION: i64 = 1;
 const FLUSH: Duration = Duration::from_secs(5);
+// Readers judge freshness by the latest reading, so save that on every
+// flush. Rewrite the growing minute on every second one, with room for
+// timer and clock rounding. A closed minute never waits.
+const HISTORY_MS: i64 = 9_500;
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Fault {
@@ -69,6 +73,11 @@ fn connection(path: &Path, writer: bool) -> Result<Connection, Fault> {
     }
     if writer {
         db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA secure_delete=FAST; PRAGMA synchronous=NORMAL; PRAGMA wal_autocheckpoint=256; PRAGMA journal_size_limit=1048576;")?;
+        // Earlier archives indexed last_seen_ms, which moves on every write.
+        db.execute_batch(
+            "DROP INDEX IF EXISTS sessions_by_host;
+            CREATE INDEX IF NOT EXISTS sessions_by_start ON sessions(host,started_ms);",
+        )?;
     } else {
         db.execute_batch("PRAGMA query_only=ON; BEGIN;")?;
     }
@@ -120,7 +129,10 @@ struct Machine {
     period: i64,
     latest: Reading,
     state: &'static str,
+    // The latest reading and the accumulated history are saved separately.
     dirty: bool,
+    unsaved: bool,
+    saved: i64,
 }
 
 impl Machine {
@@ -136,7 +148,22 @@ impl Machine {
             latest: obs.data,
             state: "live",
             dirty: true,
+            unsaved: true,
+            saved: 0,
         }
+    }
+    fn history_due(&self, now: i64) -> bool {
+        let closed_minute = || {
+            let first = self.history.buckets.first_key_value();
+            first.is_some_and(|(start, _)| start + MINUTE <= self.history.last)
+        };
+        // A pause or disconnect also ends the stored session.
+        (self.dirty && self.state != "live")
+            || (self.unsaved
+                && (self.session.is_none()
+                    // Also recover when the calendar clock moves backwards.
+                    || !(0..HISTORY_MS).contains(&(now - self.saved))
+                    || closed_minute()))
     }
     fn record(&mut self, obs: Observation) {
         if self.state != "live" {
@@ -155,12 +182,14 @@ impl Machine {
         self.history.observe(&obs);
         self.device = obs.device;
         self.dirty = true;
+        self.unsaved = true;
     }
     fn flush(
         &mut self,
         tx: &Transaction<'_>,
         run: i64,
         batch: &mut Batch<'_>,
+        history: bool,
     ) -> Result<(), Fault> {
         let d = self.latest;
         let id = match self.id {
@@ -191,10 +220,6 @@ impl Machine {
                 s
             }
         };
-        let reason = (self.state != "live").then_some(self.state);
-        batch
-            .session
-            .execute(params![self.at, reason.map(|_| self.at), reason, session])?;
         batch.latest.execute(params![
             id,
             run,
@@ -213,6 +238,13 @@ impl Machine {
             d.network.map(|v| integer(v[0])),
             d.network.map(|v| integer(v[1]))
         ])?;
+        if !history {
+            return Ok(());
+        }
+        let reason = (self.state != "live").then_some(self.state);
+        batch
+            .session
+            .execute(params![self.at, reason.map(|_| self.at), reason, session])?;
         for (bucket, s) in &self.history.buckets {
             if s.observed > 0 {
                 batch.load.execute(params![
@@ -348,14 +380,22 @@ impl Writer {
     }
 
     fn flush(&mut self, now: i64, dropped: u64, finish: bool) -> Result<(), Fault> {
-        if !finish && !self.machines.values().any(|s| s.dirty) {
+        let due = |m: &Machine| m.history_due(now) || (finish && m.unsaved);
+        if !finish && !self.machines.values().any(|m| m.dirty || due(m)) {
             return Ok(());
         }
         let tx = self.db.transaction()?;
         {
             let mut batch = Batch::open(&tx)?;
-            for machine in self.machines.values_mut().filter(|m| m.dirty) {
-                machine.flush(&tx, self.run, &mut batch)?;
+            for machine in self.machines.values_mut() {
+                let history = due(machine);
+                if machine.dirty || history {
+                    machine.flush(&tx, self.run, &mut batch, history)?;
+                }
+                if history {
+                    machine.saved = now;
+                    machine.unsaved = false;
+                }
             }
         }
         tx.execute(
@@ -385,6 +425,9 @@ impl Writer {
         tx.commit()?;
         for s in self.machines.values_mut() {
             s.dirty = false;
+            if s.unsaved {
+                continue;
+            }
             s.history
                 .buckets
                 .retain(|start, _| *start + MINUTE > s.history.last.max(now - MINUTE));

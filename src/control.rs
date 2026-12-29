@@ -101,12 +101,19 @@ impl Request {
 pub enum Command {
     Viewer(Request),
     Settings(settings::Request),
+    Window(WindowAction),
+}
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum WindowAction {
+    RestoreHidden,
 }
 impl Command {
     fn validate(&self) -> Result<(), &'static str> {
         match self {
             Self::Viewer(r) => r.validate(),
             Self::Settings(r) => r.validate(),
+            Self::Window(_) => Ok(()),
         }
     }
 }
@@ -115,6 +122,7 @@ impl Command {
 pub enum Reply {
     Viewer(Status),
     Settings(settings::Status),
+    Restored(bool),
 }
 type Answer = Result<Reply, String>;
 
@@ -261,6 +269,15 @@ fn exchange(dir: &Path, request: &Command) -> io::Result<Answer> {
     // blocking the server in FlushFileBuffers on an abandoned request.
     let _ = pipe.write_all(&[1]);
     Ok(answer)
+}
+
+/// A plain relaunch should find the monitor already in the notification
+/// area. A visible instance or a different launch option keeps its old behavior.
+pub(crate) fn restore_hidden() -> bool {
+    matches!(
+        directory().and_then(|dir| exchange(&dir, &Command::Window(WindowAction::RestoreHidden))),
+        Ok(Ok(Reply::Restored(true)))
+    )
 }
 
 fn serve_one(ctx: &Context, pipe: &mut File, tx: &SyncSender<Pending>) -> io::Result<()> {

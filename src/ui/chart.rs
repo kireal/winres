@@ -929,6 +929,38 @@ pub(super) fn draw_graph(
     Some(selected)
 }
 
+/// Small group charts use the dashboard's stroke and fill. Break paths
+/// wherever the selected activity was absent from an observation.
+pub(super) fn group_curve(
+    p: &Painter,
+    area: Rect,
+    color: Color32,
+    points: impl Iterator<Item = Option<Pos2>>,
+) {
+    let plot = Plot {
+        area,
+        color,
+        scale: 1.,
+        previous_scale: 1.,
+        ppp: p.ctx().pixels_per_point(),
+        invert: false,
+        filled: true,
+    };
+    let mut mesh = Mesh::default();
+    let mut path = Vec::new();
+    for point in points.chain([None]) {
+        if let Some(pt) = point {
+            path.push(pt);
+        } else if !path.is_empty() {
+            plot.stroke(&mut path, &mut mesh);
+            path.clear();
+        }
+    }
+    if !mesh.vertices.is_empty() {
+        p.add(Shape::mesh(mesh));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

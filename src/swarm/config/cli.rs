@@ -45,7 +45,8 @@ impl Request {
                 }
                 "--source" if action != "hosts" && source.is_none() => {
                     source = Some(match args.next() {
-                        Some("auto") => Source::Auto,
+                        // Resolve and reserve report the saved login as ssh.
+                        Some("auto" | "ssh") => Source::Auto,
                         Some("windows-wsl") => Source::WindowsWsl,
                         _ => return Err("Choose --source auto or --source windows-wsl."),
                     });
@@ -141,7 +142,8 @@ impl Request {
             };
             let nested = h.nested_in(hosts.iter());
             let name = if self.private {
-                format!("Host {}", i + 1)
+                // Host N is the archive ID in every history query.
+                format!("Saved host {}", i + 1)
             } else {
                 h.name().to_string()
             };
@@ -242,6 +244,9 @@ mod tests {
         assert!(change("containers dev@work --state on").is_err());
         let updated = change("containers dev@work --state on --source windows-wsl").unwrap();
         assert!(updated[1].containers && !updated[0].containers);
+        // Accept the source as returned by resolve and reserve.
+        let same = change("containers dev@work --state off --source ssh").unwrap();
+        assert_eq!(same, updated);
         let retained = change("remove dev@work --source auto").unwrap();
         assert_eq!(retained.len(), 1);
         assert_eq!(retained[0].source, Source::WindowsWsl);
@@ -303,6 +308,7 @@ mod tests {
         assert_eq!(applied["hosts"], preview["hosts"]);
         let hidden = query("hosts --private").to_string();
         assert!(!hidden.contains("Lab") && !hidden.contains("guest"));
+        assert!(hidden.contains("Saved host 1"));
         assert_eq!(query("hosts")["hosts"][0]["containers"], false);
         assert_eq!(
             query("containers guest@orb --state on --dry-run")["would_change"],

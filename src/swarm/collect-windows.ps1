@@ -69,6 +69,11 @@ function Processes {
     $script:lastScan = $clock.Elapsed.TotalSeconds
     $seen = @{}
     $best = @()
+    if ($request -eq 112 -and $table["Creating Process ID"]) {
+        $tree = [Text.StringBuilder]::new()
+        $count = 0
+        $partial = ""
+    }
     foreach ($entry in $table["ID Process"].Values) {
         $id = $entry.RawValue
         if ($id -le 0) { continue }
@@ -78,24 +83,33 @@ function Processes {
         if ($null -eq $born -or $null -eq $busy) { continue }
         $key = "$id-$born"
         $seen[$key] = $busy
-        if (!$script:previous -or !$script:previous.ContainsKey($key)) { continue }
-        $delta = $busy - $script:previous[$key]
-        if ($delta -lt 0 -or $elapsed -le 0) { continue }
-        if ($best.Count -eq 5 -and $delta -le $best[4].delta) { continue }
+        $delta = -1
+        if ($elapsed -gt 0 -and $script:previous -and $script:previous.ContainsKey($key)) {
+            $delta = $busy - $script:previous[$key]
+        }
         $rss = $table["Working Set"][$instance].RawValue
         if ($null -eq $rss -or $rss -lt 0) { continue }
-        $best += [pscustomobject]@{delta=$delta; id=$id; rss=$rss; name=$instance}
+        $name = ($instance -replace "#\d+$","" -replace "[^a-zA-Z0-9._+ -]","_").Trim()
+        if (!$name) { $name = "process" }
+        $name = $name.Substring(0,[Math]::Min(48,$name.Length)).TrimEnd()
+        $pct = "-"
+        if ($delta -ge 0) { $pct = [Math]::Min(100.0,100.0 * $delta / $elapsed).ToString("F2",$inv) }
+        if ($tree -and $born -gt 0) {
+            $parent = $table["Creating Process ID"][$instance].RawValue
+            if ($null -eq $parent -or $parent -eq $id -or $count -ge 4096) { $partial = "+" }
+            else {
+                [void]$tree.Append("|$id,$parent,$born,$pct,$rss,$name")
+                $count++
+            }
+        }
+        if ($delta -lt 0 -or ($best.Count -eq 5 -and $delta -le $best[4].delta)) { continue }
+        $best += [pscustomobject]@{delta=$delta; text="|$id,$pct,$rss,$name"}
         $best = @($best | Sort-Object delta -Descending | Select-Object -First 5)
     }
     $script:previous = $seen
     $text = ""
-    foreach ($item in $best) {
-        $pct = [Math]::Min(100.0,100.0 * $item.delta / $elapsed).ToString("F2",$inv)
-        $name = ($item.name -replace "#\d+$","" -replace "[^a-zA-Z0-9._+ -]","_").Trim()
-        if (!$name) { $name = "process" }
-        $name = $name.Substring(0,[Math]::Min(48,$name.Length))
-        $text += "|$($item.id),$pct,$($item.rss),$name"
-    }
+    foreach ($item in $best) { $text += $item.text }
+    if ($tree) { $text += "|P1$partial" + $tree.ToString() }
     return $text
 }
 
@@ -133,8 +147,8 @@ try {
         $net = $links
         $disk = $drive
         $top = ""
-        if ($request -eq 116 -or $request -eq 104) {
-            $retain = $request -eq 104
+        if ($request -in 116,104,112) {
+            $retain = $request -ne 116
             try { $top = Processes } catch { $previous = $null }
         } elseif (!$retain -or $clock.Elapsed.TotalSeconds - $lastScan -gt 12) {
             $previous = $null
@@ -149,7 +163,7 @@ try {
         $op = $stdin.ReadAsync($byte,0,1)
         if (!$op.Wait(15000) -or $op.Result -ne 1) { break }
         $request = $byte[0]
-        if ($request -ne 115 -and $request -ne 116 -and $request -ne 104) { break }
+        if ($request -notin 115,116,104,112) { break }
         $seq++
     }
 } catch { exit 72 }

@@ -23,7 +23,7 @@ Viewing a machine in a browser never starts a new collector. **Not monitoring** 
 
 Choose **Mirror** for the WinRes window’s current layout. **Full size** allows panning. **Fit window** restores the scaled view. The app renders its own window image on demand. The rest of the desktop stays outside the frame. A covered or minimized window may not produce a new image. Bring it forward or use **Explore**.
 
-Settings, process details, history reports, the agent board and typed Byte questions pause sharing. Submit or clear a draft to resume. Earlier frames are revoked when entering a private view. Visible dashboard content, including process names and regular Byte answers, can still be shared. Inspect the screen before enabling the viewer.
+Settings, process details, Tree, Usage, Tasks, reports, Fleets, the agent board and private Byte questions pause both Explore and Mirror. Hiding the window keeps the viewer enabled. To revoke a link, disable the viewer or exit WinRes. Submit or clear a draft to resume. Earlier frames are revoked when entering a private view. Visible dashboard content, including process names and regular Byte answers, can still be shared. Inspect the screen before enabling the viewer.
 
 ## Another device
 

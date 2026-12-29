@@ -15,7 +15,25 @@ Open **Swarm → Report** or press `Ctrl+R`. Pick **1h**, **24h** or **7d**. Eac
 
 The CPU event detector needs a rise of at least 20 percentage points above five consecutive prior minutes in the same session. Each minute needs at least 80% CPU coverage. A disk peak requires positive measured I/O and 80% disk coverage. A RAM growth comparison needs at least three distinct observed minutes for the same host and executable in each half of the interval. It compares mean sampled minute peaks. A name can represent different PIDs.
 
+## Report on tasks
+
+Choose **Swarm → Report → Tasks now** or click **Task report** in Byte. Select **Personal Swarm** for the combined cost or a machine for its contribution alone. From **This PC**, press **Ctrl+R** and choose **Tasks now** for a local report.
+
+Click a task to see its [resource history](Guide.md#graph-a-group) and the split by machine. Select a machine to isolate its contribution. Inferred groups can combine independent commands. Reported sessions stay separate.
+
+- Click **CPU cores** or **RAM** to rank tasks. Sorting keeps the selected task and its graph open. Long lists show the top five and combine the rest under **Other**. Click **Show all** to see them.
+- Choose **Freeze** to hold the same readings while switching between machines. **Resume** returns to live readings.
+- **Copy text** includes the local timestamp and every task in the selected scope, including collapsed rows. The combined report includes each machine’s share. Exports include task, agent and session labels and omit process IDs and command lines.
+
+**Usage** includes ordinary apps and whole runs. The **Tasks** table also shows shared overhead and unassigned agent activity. Byte and the task report count only work assigned to tasks. The report lists excluded overhead separately. Only machines with current readings contribute. A `~` marks partial readings, and shared memory can count more than once.
+
+Task grouping uses the live process trees and agent declarations. The graphs keep up to five minutes of recent readings in memory. **History** saves measurements and optional sampled app names without task identities. Freeze or copy a task report while the work is running.
+
 ## Ask Byte
+
+Open **Usage**, **Tasks** or a process tree and press `Ctrl+B`. Choose **Task CPU**, **Task RAM** or **By agent**. In Swarm, **By host** groups tasks by machine. Try `Which task uses the most RAM?` or `Task CPU on This PC`. Ask `Where is Load training data running?` with your own task name. Byte uses the same live measurements as the report.
+
+![Byte compares the CPU and memory costs of simulated build and test tasks](Tasks.png)
 
 Switch the top bar to **Swarm** and press `Ctrl+B`. Byte applies local rules to the live dashboard, saved activity and advisory board. Questions never initiate an SSH session. Live process rankings require the combined dashboard to be visible. On narrow windows the floating guide can cover that view.
 
@@ -38,6 +56,6 @@ Choose **Swarm → Agents**. The board refreshes every five seconds while open. 
 
 ![Three active and three recently finished jobs in the local agent board](Agents.png)
 
-Participating tools report their own session, task, purpose, process name and optional PID. A **Log only** entry records a launch. A reservation also subtracts the requested CPU, RAM and disk headroom from subsequent placement decisions. Renew it about every 45 seconds and finish it when done. Two minutes without a check-in releases the hold. An **Unconfirmed** process can still be running. Check it before repeating a job.
+Participating tools report their own session, task, purpose, process name and optional PID. A **Log only** entry records a launch for two hours after the latest check-in. A reservation also subtracts the requested CPU, RAM and disk headroom from subsequent placement decisions. Renew it about every 45 seconds and finish it when done. Two minutes without a check-in releases the hold. An **Unconfirmed** process can still be running. Check it before repeating a job.
 
 The board cannot schedule jobs, impose quotas or stop work. See [agent commands](CLI.md#agent-board) and [what is saved](CLI.md#storage-and-privacy).

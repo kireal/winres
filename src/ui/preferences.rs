@@ -326,13 +326,17 @@ impl Preferences {
             }
         }
     }
-    pub fn save_display(self, initial: &Self) {
-        if self != *initial
-            && let Some(path) = location()
-            && let Err(e) = self.save_display_at(&path, initial)
-        {
-            eprintln!("Could not save WinRes display preferences: {e}");
+    /// Returns whether the file now holds these choices.
+    pub fn save_display(&self, initial: &Self) -> bool {
+        if self == initial {
+            return true;
         }
+        let Some(path) = location() else {
+            return false;
+        };
+        self.save_display_at(&path, initial)
+            .inspect_err(|e| eprintln!("Could not save WinRes display preferences: {e}"))
+            .is_ok()
     }
 }
 

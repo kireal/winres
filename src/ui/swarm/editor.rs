@@ -373,7 +373,7 @@ impl View {
                         if self.form.removing == Some(i) {
                             if command(
                                 ui,
-                                rect(end - 198., cy - 14., 78., 28.),
+                                rect(end - 89., cy - 14., 89., 28.),
                                 "Cancel",
                                 INK,
                                 ("keep", i),
@@ -382,7 +382,7 @@ impl View {
                             }
                             if command(
                                 ui,
-                                rect(end - 111., cy - 14., 111., 28.),
+                                rect(end - 209., cy - 14., 111., 28.),
                                 "Remove Host",
                                 CORAL,
                                 ("confirm", i),

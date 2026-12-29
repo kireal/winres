@@ -169,7 +169,7 @@ int main(void) {
     mach_port_t host = mach_host_self();
     Devices net[2] = {0}, disk[2] = {0};
     ProcessMeter meter = {0};
-    bool details = false, retain = false;
+    bool details = false, retain = false, tree = false;
     for (uint64_t seq = 0; ; ++seq) {
         size_t i = seq % 2;
         net[i] = (Devices){0};
@@ -187,7 +187,7 @@ int main(void) {
         if (system_space(space)) printf(" F%" PRIu64 ",%" PRIu64, space[0], space[1]);
         else printf(" -");
         if (!seq) print_model();
-        if (details) print_tasks(&meter, cores);
+        if (details) print_tasks(&meter, cores, tree);
         else if (!retain || now - meter.at > 12.) meter.prior.used = 0;
         if (putchar('\n') == EOF || fflush(stdout)) break;
 
@@ -196,9 +196,10 @@ int main(void) {
         struct pollfd fd = {STDIN_FILENO, POLLIN, 0};
         char request;
         if (poll(&fd, 1, 15000) <= 0 || read(STDIN_FILENO, &request, 1) != 1) break;
-        if (request != 's' && request != 't' && request != 'h') break;
+        if (request != 's' && request != 't' && request != 'h' && request != 'p') break;
         details = request != 's';
-        if (details) retain = request == 'h';
+        tree = request == 'p';
+        if (details) retain = request == 'h' || tree;
     }
     free(meter.prior.tasks);
     free(meter.next.tasks);

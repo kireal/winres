@@ -107,7 +107,8 @@ fn simultaneous_reader_sees_consistent_latest_and_weighted_current_minute() {
     };
     assert_eq!(old(), 1000);
     db.record(observation(BASE + 4000, 3000, 90.));
-    db.flush(BASE + 4000, 0, false).unwrap();
+    // Late enough to rewrite the current minute with the latest reading.
+    db.flush(BASE + 11_000, 0, false).unwrap();
     assert_eq!(old(), 1000);
     drop(snap);
     let report = f.query("load --since 1m", BASE + 4000, 0);
@@ -392,6 +393,112 @@ fn a_duplicate_descriptor_cannot_keep_a_finished_writer_active() {
         Err(Fault::Locked)
     ));
     drop(next);
+}
+
+#[test]
+fn history_is_batched_while_latest_stays_fresh_and_closed_minutes_do_not_wait() {
+    let f = Fixture::new();
+    let mut db = Writer::open(&f.0, BASE).unwrap();
+    let step = |db: &mut Writer, at| {
+        db.record(observation(at, 5000, 50.));
+        db.flush(at, 0, false).unwrap();
+        let snap = reader(&f.0).unwrap();
+        let get = |sql| snap.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap();
+        (
+            get("SELECT at_ms FROM latest") - BASE,
+            get("SELECT sum(observed_ms) FROM load"),
+        )
+    };
+    assert_eq!(step(&mut db, BASE + 5_000), (5_000, 5_000));
+    assert_eq!(step(&mut db, BASE + 10_000), (10_000, 5_000));
+    assert_eq!(step(&mut db, BASE + 15_000), (15_000, 15_000));
+    for i in 4..=11 {
+        step(&mut db, BASE + i * 5_000);
+    }
+    // The previous flush wrote 55 s. The minute closes before 10 s pass.
+    assert_eq!(step(&mut db, BASE + 60_000), (60_000, 60_000));
+    assert_eq!(step(&mut db, BASE + 65_000), (65_000, 60_000));
+    // A disconnect saves the pending seconds and ends the session.
+    let m = db.machines.values_mut().next().unwrap();
+    m.state = "disconnected";
+    m.dirty = true;
+    db.flush(BASE + 66_000, 0, false).unwrap();
+    let q = f.query("sessions --since 1h", BASE + 66_000, 0);
+    assert_eq!(q["hosts"][0]["sessions"][0]["reason"], "disconnected");
+    let q = f.query("load --since 5m", BASE + 66_000, 0);
+    assert_eq!(q["hosts"][0]["load"]["observed_s"], 65.);
+    // A clean stop also saves what the last flush postponed.
+    db.record(observation(BASE + 75_000, 5000, 50.));
+    db.flush(BASE + 75_000, 0, false).unwrap();
+    db.record(observation(BASE + 80_000, 5000, 50.));
+    db.flush(BASE + 80_000, 0, false).unwrap();
+    db.flush(BASE + 81_000, 0, true).unwrap();
+    let q = f.query("load --since 5m", BASE + 81_000, 0);
+    assert_eq!(q["hosts"][0]["load"]["observed_s"], 75.);
+}
+
+#[test]
+fn an_older_archive_swaps_its_session_index_and_keeps_its_rows() {
+    let f = Fixture::new();
+    let mut db = Writer::open(&f.0, BASE).unwrap();
+    db.record(observation(BASE + 1000, 1000, 10.));
+    db.flush(BASE + 1000, 0, true).unwrap();
+    db.db
+        .execute_batch(
+            "DROP INDEX sessions_by_start;
+            CREATE INDEX sessions_by_host ON sessions(host,last_seen_ms);",
+        )
+        .unwrap();
+    drop(db);
+    let db = Writer::open(&f.0, BASE + 2000).unwrap();
+    let names: String = db
+        .db
+        .query_row(
+            "SELECT group_concat(name) FROM sqlite_schema WHERE name LIKE 'sessions_by_%'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(names, "sessions_by_start");
+    let q = f.query("load --since 1m", BASE + 2000, 0);
+    assert_eq!(q["hosts"][0]["load"]["observed_s"], 1.);
+}
+
+#[test]
+fn one_program_keeps_its_private_alias_on_every_host() {
+    let f = Fixture::new();
+    let mut db = Writer::open(&f.0, BASE).unwrap();
+    for (host, names) in [("a", ["alpha", "beta"]), ("b", ["gamma", "alpha"])] {
+        let mut obs = observation(BASE + 1000, 1000, 10.);
+        Arc::make_mut(&mut obs.device).key = host.into();
+        obs.processes = Some(
+            names
+                .iter()
+                .zip([9., 5.])
+                .map(|(name, cpu)| TopProcess {
+                    pid: 1,
+                    name: (*name).into(),
+                    rss: 1 << 20,
+                    cpu,
+                })
+                .collect(),
+        );
+        db.record(obs);
+    }
+    db.flush(BASE + 1000, 0, false).unwrap();
+    let q = f.query("top --private", BASE + 1000, 0);
+    let mut found: Vec<Vec<&str>> = (0..2)
+        .map(|h| {
+            let rows = q["hosts"][h]["processes"].as_array().unwrap();
+            rows.iter().map(|p| p["name"].as_str().unwrap()).collect()
+        })
+        .collect();
+    // Host IDs follow the writer's map, so either host can come first.
+    found.sort_by_key(|names| names[0] != "Process 1");
+    let shared: Vec<_> = found[0].iter().filter(|n| found[1].contains(n)).collect();
+    assert_eq!(shared.len(), 1);
+    let all: std::collections::HashSet<_> = found.iter().flatten().collect();
+    assert_eq!(all.len(), 3);
 }
 
 #[test]

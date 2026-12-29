@@ -3,6 +3,9 @@
 pub mod aggregate;
 pub mod config;
 pub(crate) mod containers;
+pub mod fleets;
+#[cfg(test)]
+mod linux_tests;
 mod protocol;
 mod ssh;
 
@@ -80,6 +83,7 @@ impl TopProcess {
 struct Query {
     period: Duration,
     detail: Option<u64>,
+    tree: Option<u64>,
     archive: bool,
 }
 
@@ -88,12 +92,15 @@ impl Default for Query {
         Self {
             period: Duration::from_secs(2),
             detail: None,
+            tree: None,
             archive: false,
         }
     }
 }
 
 type Ranking = (u64, Arc<[TopProcess]>);
+type Tree = Result<Arc<crate::process::tree::Forest>, ()>;
+type TreeReply = (u64, Tree);
 
 /// Host or scoped utilization, RAM (used, total), disk (read, write)
 /// and network (in, out). Sizes in bytes and rates in bytes per second.
@@ -225,6 +232,7 @@ struct Inbox {
     generation: u64,
     repaint: bool,
     processes: Option<Arc<[TopProcess]>>,
+    tree: Option<Tree>,
     model: Option<Arc<str>>,
 }
 
@@ -287,6 +295,21 @@ impl Watch {
         }
         inbox.query != previous
     }
+    // A separate generation prevents a late tree response from populating a
+    // new view, even when the ordinary ranking was enabled the entire time.
+    pub fn request_tree(&self, enabled: bool) -> bool {
+        let mut inbox = self.inbox();
+        if inbox.query.tree.is_some() == enabled {
+            return false;
+        }
+        inbox.generation = inbox.generation.wrapping_add(1);
+        inbox.query.tree = enabled.then_some(inbox.generation);
+        inbox.tree = None;
+        true
+    }
+    pub fn tree(&self) -> Option<Tree> {
+        self.inbox().tree.clone()
+    }
     pub fn processes(&self) -> Option<Arc<[TopProcess]>> {
         self.inbox().processes.clone()
     }
@@ -297,9 +320,15 @@ impl Watch {
         std::mem::take(&mut self.inbox().pending)
     }
     fn publish(&self, status: Status, ctx: &egui::Context) {
-        self.publish_frame(status, None, ctx);
+        self.publish_frame(status, None, None, ctx);
     }
-    fn publish_frame(&self, status: Status, ranking: Option<Ranking>, ctx: &egui::Context) {
+    fn publish_frame(
+        &self,
+        status: Status,
+        ranking: Option<Ranking>,
+        tree: Option<TreeReply>,
+        ctx: &egui::Context,
+    ) {
         let mut inbox = self.inbox();
         // Drop a late response even if the same host was just reopened.
         if !matches!(status, Status::Live(..)) || inbox.query.detail.is_none() {
@@ -309,6 +338,13 @@ impl Watch {
         {
             // Keep the most recent visible scan across cheap summary ticks.
             inbox.processes = Some(list);
+        }
+        if !matches!(status, Status::Live(..)) || inbox.query.tree.is_none() {
+            inbox.tree = None;
+        } else if let Some((generation, data)) = tree
+            && inbox.query.tree == Some(generation)
+        {
+            inbox.tree = Some(data);
         }
         let changed = inbox.push(history_time(), status) && inbox.repaint;
         drop(inbox);
@@ -321,11 +357,26 @@ impl Watch {
         self.publish(status, &egui::Context::default());
     }
     #[cfg(test)]
+    pub(crate) fn send_test_tree(&self, status: Status, text: &str) -> bool {
+        let generation = self.inbox().query.tree;
+        let Some(id) = generation else {
+            return false;
+        };
+        self.publish_frame(
+            status,
+            None,
+            Some((id, protocol::tree(text).map(Arc::new))),
+            &egui::Context::default(),
+        );
+        true
+    }
+    #[cfg(test)]
     pub(crate) fn send_test_ranking(&self, status: Status, row: TopProcess) {
         let generation = self.inbox().query.detail.unwrap();
         self.publish_frame(
             status,
             Some((generation, vec![row].into())),
+            None,
             &egui::Context::default(),
         );
     }
@@ -392,8 +443,12 @@ impl Slot {
                     query.period.as_millis() as u64,
                     session.take_digest(),
                 );
-                self.watch
-                    .publish_frame(Status::Live(now, sample), session.take_ranking(), ctx);
+                self.watch.publish_frame(
+                    Status::Live(now, sample),
+                    session.take_ranking(),
+                    session.take_tree(),
+                    ctx,
+                );
             }
             Ok(None) if last_frame != session.last_frame() => {
                 if last_frame.is_none() {
@@ -635,6 +690,30 @@ mod rankings {
     }
 
     #[test]
+    fn a_closed_or_disconnected_tree_drops_late_results() {
+        let ctx = egui::Context::default();
+        let watch = Watch::new(Host::new("office", "Office").unwrap());
+        assert!(watch.request_tree(true));
+        assert!(!watch.request_tree(true));
+        let old = watch.inbox().query.tree.unwrap();
+        let live = Status::Live(Instant::now(), Reading::default());
+        let tree = Arc::new(protocol::tree("|1,0,1,-,0,agent").unwrap());
+        watch.publish_frame(live, None, Some((old, Ok(tree.clone()))), &ctx);
+        watch.publish_frame(live, None, None, &ctx);
+        assert!(watch.tree().unwrap().is_ok());
+        assert!(watch.request_tree(false));
+        assert!(watch.tree().is_none());
+        watch.request_tree(true);
+        watch.publish_frame(live, None, Some((old, Ok(tree))), &ctx);
+        assert!(watch.tree().is_none());
+        let current = watch.inbox().query.tree.unwrap();
+        watch.publish_frame(live, None, Some((current, Err(()))), &ctx);
+        assert!(watch.tree().unwrap().is_err());
+        watch.publish(Status::Measuring, &ctx);
+        assert!(watch.tree().is_none());
+    }
+
+    #[test]
     fn late_process_reply_cannot_cross_view_generations() {
         let ctx = egui::Context::default();
         let watch = Watch::new(Host::new("office", "Office").unwrap());
@@ -648,15 +727,15 @@ mod rankings {
         }]
         .into();
         let live = Status::Live(Instant::now(), Reading::default());
-        watch.publish_frame(live, Some((old, tasks.clone())), &ctx);
+        watch.publish_frame(live, Some((old, tasks.clone())), None, &ctx);
         assert!(watch.processes().is_some());
-        watch.publish_frame(live, None, &ctx);
+        watch.publish_frame(live, None, None, &ctx);
         assert!(watch.processes().is_some());
         watch.configure(500, true, false);
         assert!(watch.processes().is_none());
         watch.configure(5000, true, true);
         assert_eq!(watch.inbox().query.period, Duration::from_secs(5));
-        watch.publish_frame(live, Some((old, tasks)), &ctx);
+        watch.publish_frame(live, Some((old, tasks)), None, &ctx);
         assert!(watch.processes().is_none());
     }
 }

@@ -222,7 +222,7 @@ impl View {
         } else {
             self.local_containers
         };
-        let switch_right = r.right() - if remote { 235. } else { 0. };
+        let switch_right = r.right() - if remote { 348. } else { 0. };
         let switch = rect(switch_right - 132., y - 15., 132., 30.);
         self.container_switch(ui, idx, switch, containers);
         let error = self.container_error(idx);
@@ -241,9 +241,13 @@ impl View {
         };
         let color = state.map_or(local.0, |s| s.1);
         fill(p, rect(x, y - 4., 8., 8.), color);
+        let mut start = x + 17.;
+        if let Some((label, _)) = state.filter(|s| s.0 != "Live") {
+            start = left(p, start, y, label, sans(14.), color).right() + 11.;
+        }
         fit(
             p,
-            rect(x + 17., y - 12., switch.left() - x - 30., 24.),
+            rect(start, y - 12., switch.left() - start - 13., 24.),
             name,
             sans(17.),
             BRIGHT,
@@ -257,6 +261,8 @@ impl View {
             if error.is_some() { CORAL } else { MUTED },
             false,
         );
+        let mut start = false;
+        let mut stop = false;
         if let Some(peer) = peer {
             let edit = rect(r.right() - 90., y - 15., 90., 30.);
             if pill(
@@ -270,33 +276,33 @@ impl View {
                 self.edit(Some(idx - 1));
                 return Action::Manage;
             }
-            if !self.paused {
-                let retry = peer.held || matches!(peer.status, Status::Trouble(..));
-                let (label, glyph, hover) = if retry {
-                    ("Connect", Glyph::Play, "Retry now")
-                } else {
-                    (
+            let retry = peer.held || matches!(peer.status, Status::Trouble(..));
+            let connect = rect(edit.left() - 239., y - 15., 104., 30.);
+            let disconnect = rect(edit.left() - 126., y - 15., 117., 30.);
+            start = ui
+                .add_enabled_ui(!self.paused && retry, |ui| {
+                    pill(
+                        ui,
+                        connect,
+                        "Connect",
+                        Glyph::Play,
+                        MINT,
+                        "Connect over SSH now",
+                    )
+                })
+                .inner;
+            stop = ui
+                .add_enabled_ui(!self.paused && !peer.held, |ui| {
+                    pill(
+                        ui,
+                        disconnect,
                         "Disconnect",
                         Glyph::Pause,
-                        "Disconnect this host until you reconnect or restart WinRes",
+                        GOLD,
+                        "Disconnect until you reconnect or restart WinRes",
                     )
-                };
-                if pill(
-                    ui,
-                    rect(edit.left() - 135., y - 15., 126., 30.),
-                    label,
-                    glyph,
-                    if retry { MINT } else { GOLD },
-                    hover,
-                ) {
-                    if retry {
-                        self.retry(idx - 1);
-                    } else {
-                        self.disconnect(idx - 1);
-                    }
-                    return Action::None;
-                }
-            }
+                })
+                .inner;
         }
         let h = peer.map_or(history, |p| &p.history);
         let mut area = r.with_min_y(y + 45.);
@@ -378,6 +384,11 @@ impl View {
             ],
             current,
         );
+        if start {
+            self.retry(idx - 1);
+        } else if stop {
+            self.disconnect(idx - 1);
+        }
         Action::None
     }
 }

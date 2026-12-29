@@ -1,4 +1,4 @@
-//! Decode the aggregate and the optional current process ranking. Local and remote
+//! Decode the aggregate and on-demand ranking and process tree. Local and remote
 //! timestamps have different origins. Divide by the remote interval and
 //! assess freshness on the receiving PC.
 use super::{Platform, Reading, TopProcess};
@@ -49,6 +49,62 @@ pub(super) fn split_frame(text: &str, detail: bool) -> Result<(&str, Vec<TopProc
         });
     }
     Ok((aggregate, tasks))
+}
+
+// Only a requested process tree can extend the normal 1024-byte frame.
+// A bad extension never invalidates the aggregate or the top-five ranking.
+pub(super) const TREE_LIMIT: usize = 4096;
+
+pub(super) fn tree(text: &str) -> Result<crate::process::tree::Forest, ()> {
+    use crate::process::tree::{Forest, Task};
+    let mut parts = text.split('|');
+    let partial = match parts.next() {
+        Some("") => false,
+        Some("+") => true,
+        _ => return Err(()),
+    };
+    let mut tasks = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for entry in parts {
+        if tasks.len() >= TREE_LIMIT {
+            return Err(());
+        }
+        let mut f = entry.splitn(6, ',');
+        let pid = f.next().ok_or(())?.parse().map_err(|_| ())?;
+        let ppid = f.next().ok_or(())?.parse().map_err(|_| ())?;
+        let start_ticks = f.next().ok_or(())?.parse().map_err(|_| ())?;
+        let cpu_pct = match f.next().ok_or(())? {
+            "-" => None,
+            v => Some(v.parse().map_err(|_| ())?),
+        };
+        let memory_bytes = match f.next().ok_or(())? {
+            "-" => None,
+            v => Some(v.parse().map_err(|_| ())?),
+        };
+        let name = f.next().ok_or(())?;
+        if !name.is_ascii() || !seen.insert(pid) {
+            return Err(());
+        }
+        let task = Task {
+            pid,
+            ppid,
+            start_ticks,
+            name: name.to_owned(),
+            launcher: None,
+            task_label: None,
+            command_hint: None,
+            ssh_link: None,
+            cpu_pct,
+            memory_bytes,
+            disk_bps: None,
+            watts: None,
+        };
+        if !task.valid() {
+            return Err(());
+        }
+        tasks.push(task);
+    }
+    Ok(Forest::new(tasks, partial))
 }
 
 #[derive(Default)]

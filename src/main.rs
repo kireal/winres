@@ -3,6 +3,7 @@
 #[cfg(not(target_os = "windows"))]
 compile_error!("WinRes uses Windows performance counters and DXGI. Build on Windows.");
 
+mod agent_data;
 mod archive;
 mod config_lock;
 mod containers;
@@ -95,6 +96,9 @@ fn main() -> eframe::Result {
         if let Some(code) = control::command().or_else(archive::cli::command) {
             std::process::exit(code);
         }
+    }
+    if std::env::args_os().nth(1).is_none() && control::restore_hidden() {
+        return Ok(());
     }
     let launch = Launch::read();
     let capture = launch.snapshot.is_some();

@@ -2,12 +2,15 @@
 //! These commands never run jobs, initiate SSH or alter measurements.
 use super::{
     Connection, Options, Path, Value, active, json,
-    leases::{Book, Job, Lease, valid_label},
+    leases::{Book, Job, Lease, Started},
     location,
     output::stamp,
     snapshot, store, utc,
 };
-use crate::swarm::config::{self, Source};
+use crate::{
+    agent_data::valid_label,
+    swarm::config::{self, Source},
+};
 use std::{collections::HashMap, fmt::Write as _};
 
 mod duration;
@@ -100,6 +103,8 @@ struct Request<'a> {
     job: Option<Job>,
     duration: Option<usize>,
     process: Option<&'a str>,
+    command_hint: Option<&'a str>,
+    ssh_link: Option<&'a str>,
     pid: Option<u32>,
     clear_inactive: bool,
     opt: Options,
@@ -111,6 +116,8 @@ impl<'a> Request<'a> {
         let mut id = None;
         let mut duration = None;
         let mut process = None;
+        let mut command_hint = None;
+        let mut ssh_link = None;
         let mut pid = None;
         let mut clear_inactive = false;
         let mut fields = [None; 4];
@@ -147,6 +154,10 @@ impl<'a> Request<'a> {
                     }
                 }
                 "--process" if verb == "start" && process.is_none() => process = Some(value()?),
+                "--ssh-link" if verb == "start" && ssh_link.is_none() => ssh_link = Some(value()?),
+                "--command-hint" if verb == "start" && command_hint.is_none() => {
+                    command_hint = Some(value()?)
+                }
                 "--pid" if verb == "start" && pid.is_none() => {
                     pid = Some(
                         value()?
@@ -202,6 +213,23 @@ impl<'a> Request<'a> {
                 "Use start ID --process NAME or start --host NAME with process and job details.",
             ));
         }
+        if let Some(token) = ssh_link
+            && (pid.is_none() || !crate::process::tree::valid_link(token))
+        {
+            return Err((
+                1,
+                "Use --pid with a non-secret --ssh-link of 1–48 letters, digits, dots, dashes or underscores.",
+            ));
+        }
+        if let Some(token) = command_hint
+            && (pid.is_none()
+                || !crate::process::activity::valid_command(process.ok_or(SYNTAX)?, token))
+        {
+            return Err((
+                1,
+                "Use --pid with a recognized --command-hint for this executable. Omit paths and arguments.",
+            ));
+        }
         if matches!(verb, "renew" | "finish") && id.is_none() {
             return Err((1, "Provide an active job ID from winres swarm board."));
         }
@@ -239,6 +267,8 @@ impl<'a> Request<'a> {
             job,
             duration,
             process,
+            command_hint,
+            ssh_link,
             pid,
             clear_inactive,
             opt,
@@ -265,6 +295,19 @@ fn entry(l: &Lease, private: bool, targets: Option<&Targets>) -> Value {
         row["job"] = json!(l.job);
         row["process"] = json!(l.process);
         row["pid"] = json!(l.pid);
+        if let Some(label) = &l.ssh_link {
+            row["ssh_link"] = json!(label);
+        }
+        if let Some(token) = &l.command_hint {
+            row["command_hint"] = json!(token);
+            row["activity"] = json!(
+                crate::process::activity::classify(
+                    l.process.as_deref().unwrap_or_default(),
+                    Some(token)
+                )
+                .map(|a| a.label())
+            );
+        }
         if let Some(target) = targets.and_then(|t| t.get(l.key())) {
             row["host"] = json!(target.name);
         }
@@ -288,6 +331,54 @@ pub(crate) fn read_board(private: bool) -> Result<Vec<Value>, &'static str> {
     let path = location().ok_or(READ.1)?;
     let now = utc();
     Ok(board(&Book::open(&path, now, false)?, private))
+}
+
+// The desktop can group declarations by agent and session. Use the same
+// destination key as placement, never a mutable label or recorder slot.
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct TreeJob {
+    pub id: String,
+    pub host: [u8; 32],
+    pub pid: u32,
+    pub name: String,
+    pub started_ms: i64,
+    pub task: String,
+    pub command_hint: Option<String>,
+    pub ssh_link: Option<String>,
+    pub launcher: crate::process::tree::Launcher,
+}
+
+pub(crate) fn tree_host(key: &str) -> [u8; 32] {
+    store::token(key)
+}
+
+pub(crate) fn tree_jobs() -> Result<Vec<TreeJob>, &'static str> {
+    let path = location().ok_or(READ.1)?;
+    let book = Book::open(&path, utc(), false)?;
+    Ok(active_launchers(&book))
+}
+
+pub(super) fn active_launchers(book: &Book) -> Vec<TreeJob> {
+    book.list()
+        .iter()
+        .filter(|l| l.active())
+        .filter_map(|l| {
+            Some(TreeJob {
+                id: l.id.clone(),
+                host: *l.key(),
+                pid: l.pid?,
+                name: l.process.clone()?,
+                started_ms: l.started_ms?,
+                task: l.job.task.clone(),
+                command_hint: l.command_hint.clone(),
+                ssh_link: l.ssh_link.clone(),
+                launcher: crate::process::tree::Launcher {
+                    agent: l.job.agent.clone(),
+                    session: l.job.session.clone(),
+                },
+            })
+        })
+        .collect()
 }
 
 pub(super) fn command(
@@ -419,6 +510,14 @@ fn run(req: Request<'_>, path: &Path, now: i64) -> Result<(i32, Value), Failure>
     if req.duration.is_some() {
         out["history_end_ms"] = json!(now.div_euclid(super::MINUTE) * super::MINUTE);
     }
+    let started = || -> Result<Started<'_>, Failure> {
+        Ok(Started {
+            name: req.process.ok_or(SYNTAX)?,
+            pid: req.pid,
+            command_hint: req.command_hint,
+            ssh_link: req.ssh_link,
+        })
+    };
     let lease = match req.verb {
         "board" => {
             if req.clear_inactive {
@@ -464,19 +563,13 @@ fn run(req: Request<'_>, path: &Path, now: i64) -> Result<(i32, Value), Failure>
             let id = identify(&db, who, &Targets::load()?)?
                 .ok_or((2, "Unknown host. Check winres swarm now."))?;
             let token = key(&db, id).map_err(|_| READ)?;
-            book.record(
-                token,
-                id,
-                req.job.ok_or(SYNTAX)?,
-                req.process.ok_or(SYNTAX)?,
-                req.pid,
-            )
-            .map_err(|s| (3, s))?
+            book.record(token, id, req.job.ok_or(SYNTAX)?, started()?)
+                .map_err(|s| (3, s))?
         }
         _ => {
             let id = req.id.ok_or(SYNTAX)?;
             match req.verb {
-                "start" => book.start(id, req.process.ok_or(SYNTAX)?, req.pid),
+                "start" => book.start(id, started()?),
                 "renew" => book.renew(id),
                 _ => book.finish(id),
             }
@@ -625,11 +718,18 @@ fn human(data: &Value) -> String {
     if let Some(id) = data["job_id"].as_str() {
         let _ = writeln!(s, "Job {id}");
         if data["entry"]["finished_ms"].is_null() {
-            let _ = writeln!(
-                s,
-                "Renew every 45s. Expires {}. Finish to release.",
-                stamp(data["entry"]["expires_ms"].as_i64().unwrap_or_default())
-            );
+            let holds = ["cores", "ram_gib", "disk_gib"]
+                .iter()
+                .any(|key| data["entry"][key].as_f64().is_some_and(|n| n > 0.));
+            let expires = stamp(data["entry"]["expires_ms"].as_i64().unwrap_or_default());
+            let _ = if holds {
+                writeln!(s, "Renew every 45s. Expires {expires}. Finish to release.")
+            } else {
+                writeln!(
+                    s,
+                    "Log only. Finish when done. Expires {expires} unless renewed."
+                )
+            };
         } else {
             s.push_str("Finished. Any capacity hold was released.");
         }

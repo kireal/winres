@@ -3,7 +3,7 @@
 use super::{DAY, MINUTE, analysis, location, store, summary, utc};
 use rusqlite::{Connection, params, types::ValueRef};
 use serde_json::{Value, json};
-use std::{fs::File, io::Write, path::Path};
+use std::{collections::HashMap, fs::File, io::Write, path::Path};
 
 pub(crate) mod findings;
 pub(crate) mod jobs;
@@ -130,6 +130,8 @@ fn snapshot(
         return Ok(out);
     }
     let mut hosts = vec![];
+    // The same program keeps one alias on every host in a private report.
+    let mut aliases = HashMap::<String, usize>::new();
     let mut aggregate = summary::History::default();
     for mut current in rows(db, HOSTS, [])? {
         let id = current["id"].as_i64().unwrap_or_default();
@@ -216,8 +218,11 @@ fn snapshot(
                 continue;
             }
             if opt.private {
-                for (i, t) in top.iter_mut().enumerate() {
-                    t["name"] = json!(format!("Process {}", i + 1));
+                for t in &mut top {
+                    let next = aliases.len() + 1;
+                    let name = t["name"].as_str().unwrap_or_default().to_owned();
+                    let n = *aliases.entry(name).or_insert(next);
+                    t["name"] = json!(format!("Process {n}"));
                 }
             }
             entry["processes"] = Value::Array(top);
@@ -474,7 +479,8 @@ pub fn command() -> Option<i32> {
     let values = args
         .map(|a| a.to_string_lossy().into_owned())
         .collect::<Vec<_>>();
-    let (code, text) = crate::swarm::config::cli::command(&values)
+    let (code, text) = crate::swarm::fleets::cli::command(&values)
+        .or_else(|| crate::swarm::config::cli::command(&values))
         .unwrap_or_else(|| result(&values, location().as_deref(), utc()));
     if code > 0 && !values.iter().any(|a| a == "--json") {
         let _ = writeln!(std::io::stderr(), "{text}");

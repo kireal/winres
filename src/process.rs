@@ -1,3 +1,6 @@
+pub(crate) mod activity;
+pub(crate) mod tree;
+
 use crate::telemetry::{
     Sample,
     gpu::{EngineId, EngineReadings},
@@ -116,6 +119,7 @@ pub struct Row {
     pub(crate) members: Vec<usize>,
     pub started: u64,
     pub parent_pid: u32,
+    pub system_service: bool,
     pub count: u32,
     pub cpu: f32,
     pub rates_valid: bool,
@@ -256,6 +260,7 @@ pub fn take_rows(data: &mut Sample) -> Vec<Row> {
                 members: Vec::new(),
                 started: p.started,
                 parent_pid: p.parent_pid,
+                system_service: p.system_service,
                 count: 1,
                 cpu: p.cpu_pct,
                 rates_valid: p.rates_valid,

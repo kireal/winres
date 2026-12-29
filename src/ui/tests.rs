@@ -134,6 +134,10 @@ pub(super) fn click_label(ctx: &Context, app: &mut App, size: Vec2, label: &str)
         .map(|(_, r)| r.center())
         .last()
         .unwrap_or_else(|| panic!("Missing {label} in {:?}", app.dialog));
+    click_at(ctx, app, size, pos);
+}
+
+pub(super) fn click_at(ctx: &Context, app: &mut App, size: Vec2, pos: Pos2) {
     for pressed in [true, false] {
         render(
             ctx,
@@ -533,6 +537,8 @@ fn grouped_detail_opens_live_members_including_child_commands() {
         let (ctx, mut app) = fixture();
         let mut sample = Sample::default();
         sample.host.processes_valid = true;
+        sample.host.cores = vec![0.; 8];
+        sample.power.cpu_watts = Some(10.);
         for (pid, name, owned) in [
             (110, "codex", true),
             (111, "Codex (Aperitif Renderer)", true),
@@ -544,6 +550,10 @@ fn grouped_detail_opens_live_members_including_child_commands() {
                 name: name.into(),
                 application: owned.then(|| "Codex".into()),
                 memory: 1024,
+                cpu_pct: 10.,
+                rates_valid: true,
+                disk_specific: true,
+                read_bps: 1024,
                 ..Default::default()
             });
         }
@@ -555,7 +565,18 @@ fn grouped_detail_opens_live_members_including_child_commands() {
             let _ = render(&ctx, &mut app, size, vec![]);
         }
         let frame = render(&ctx, &mut app, size, vec![]);
-        assert!(labels(&frame).any(|(s, _)| s == "3 processes"));
+        for label in [
+            "3 processes",
+            "2.40 cores",
+            "3.0 KiB",
+            "3.0 KiB/s",
+            "3.00 W",
+        ] {
+            assert!(
+                labels(&frame).any(|(s, _)| s == label),
+                "missing {label} at {size:?}"
+            );
+        }
         let pos = labels(&frame)
             .find(|(s, _)| *s == "Show processes")
             .unwrap()
@@ -1566,4 +1587,211 @@ fn isolated_peak_speaks_in_dock_and_in_compact_card_without_changing_conversatio
             assert!(!labels(&gone).any(|(s, _)| s.contains("Quiet periods")));
         }
     }
+}
+
+#[test]
+fn a_second_click_in_the_clear_history_slot_is_safe() {
+    let (ctx, mut app) = fixture();
+    let size = vec2(960., 630.);
+    app.dialog = Some(Dialog::Recording);
+    render(&ctx, &mut app, size, vec![]);
+    let out = render(&ctx, &mut app, size, vec![]);
+    let pos = labels(&out)
+        .find(|(s, _)| *s == "Clear history")
+        .unwrap()
+        .1
+        .center();
+    click_at(&ctx, &mut app, size, pos);
+    let out = render(&ctx, &mut app, size, vec![]);
+    assert!(app.confirm_clear);
+    assert!(labels(&out).any(|(s, r)| s == "Delete all" && r.right() < pos.x - 70.));
+    click_at(&ctx, &mut app, size, pos);
+    assert!(!app.confirm_clear && app.recorder.clear_status().is_none());
+}
+
+#[test]
+fn byte_input_and_quick_questions_stay_put_while_the_answer_changes() {
+    let (ctx, mut app) = fixture();
+    let size = vec2(1440., 900.);
+    app.private = true;
+    app.byte.enabled = true;
+    let positions = |app: &mut App| {
+        let out = render(&ctx, app, size, vec![]);
+        let input = ctx.read_response(byte::input_id()).unwrap().rect;
+        let prompts = ["Recap", "Task CPU", "Task RAM", "By agent", "Full list"].map(|name| {
+            labels(&out)
+                .find(|(s, _)| *s == name)
+                .unwrap_or_else(|| panic!("missing {name}"))
+                .1
+        });
+        (input, prompts)
+    };
+    render(&ctx, &mut app, size, vec![]);
+    let fixed = positions(&mut app);
+    for i in [1, 2, 3, 0] {
+        click_at(&ctx, &mut app, size, fixed.1[i].center());
+        assert_eq!(positions(&mut app), fixed);
+        assert_eq!(app.byte.wants_tasks(), i != 0);
+    }
+    render(&ctx, &mut app, size, vec![key(Key::Space)]);
+    assert!(app.schedule.paused);
+    assert_eq!(positions(&mut app), fixed);
+}
+
+#[test]
+fn closing_to_tray_falls_back_to_the_taskbar_and_never_traps_quit_or_snapshots() {
+    for capturing in [false, true] {
+        let (ctx, mut app) = fixture();
+        let size = vec2(1760., 930.);
+        render(&ctx, &mut app, size, vec![]);
+        if capturing {
+            app.capture = Some(crate::ui::Capture {
+                deadline: Instant::now() + Duration::from_secs(30),
+                destination: None,
+            });
+        }
+        render(&ctx, &mut app, size, vec![ctrl_key(Key::W)]);
+        assert_eq!(app.hide_requested, !capturing);
+        let mut frame = eframe::Frame::_new_kittest();
+        let out = ctx.run_ui(RawInput::default(), |ui| app.logic(ui.ctx(), &mut frame));
+        assert_eq!(
+            out.viewport_output[&ViewportId::ROOT]
+                .commands
+                .contains(&ViewportCommand::Minimized(true)),
+            !capturing
+        );
+        assert!(!app.hide_requested);
+        let mut input = RawInput::default();
+        input
+            .viewports
+            .entry(ViewportId::ROOT)
+            .or_default()
+            .events
+            .push(ViewportEvent::Close);
+        let out = ctx.run_ui(input, |ui| app.logic(ui.ctx(), &mut frame));
+        assert!(
+            !out.viewport_output[&ViewportId::ROOT]
+                .commands
+                .contains(&ViewportCommand::CancelClose)
+        );
+        if !capturing {
+            let quit = render(&ctx, &mut app, size, vec![ctrl_key(Key::Q)]);
+            assert!(
+                quit.viewport_output[&ViewportId::ROOT]
+                    .commands
+                    .contains(&ViewportCommand::Close)
+            );
+        }
+    }
+}
+
+#[test]
+fn a_chart_opens_the_whole_process_list_ranked_by_its_resource() {
+    use crate::process::Column;
+    for size in [vec2(960., 630.), vec2(1300., 720.), vec2(1760., 930.)] {
+        for (kind, column) in [
+            (Instrument::Cpu, Column::Cpu),
+            (Instrument::Gpu, Column::Gpu),
+            (Instrument::Memory, Column::Ram),
+            (Instrument::Power, Column::Power),
+            (Instrument::Network, Column::Net),
+            (Instrument::Disk, Column::Read),
+        ] {
+            let (ctx, mut app) = fixture();
+            app.local_tree = Some(crate::ui::tree::Panel::usage());
+            app.table.search("nothing-matches".into());
+            app.table.sort.desc = false;
+            app.dialog = Some(Dialog::Instrument(kind));
+            render(&ctx, &mut app, size, vec![]);
+            render(&ctx, &mut app, size, vec![]);
+            let out = render(&ctx, &mut app, size, vec![]);
+            let bounds = |s: &str| {
+                labels(&out)
+                    .filter(|(t, _)| *t == s)
+                    .last()
+                    .unwrap_or_else(|| panic!("missing {s} for {column:?} at {size:?}"))
+                    .1
+            };
+            let title = bounds(kind.style().0);
+            assert!(title.right() + 8. < bounds("Top processes").left());
+            assert!(bounds("Top processes").right() < bounds("30s").left());
+            click_label(&ctx, &mut app, size, "Top processes");
+            assert!(app.dialog.is_none() && app.local_tree.is_none());
+            assert_eq!(app.table.pane, Pane::Processes);
+            assert_eq!((app.table.sort.column, app.table.sort.desc), (column, true));
+            assert!(app.table.filter.is_empty());
+        }
+    }
+}
+
+#[test]
+fn a_chart_opened_over_swarm_returns_to_this_macs_processes() {
+    let (ctx, mut app) = fixture();
+    let size = vec2(1440., 800.);
+    app.set_dashboard(true);
+    app.dialog = Some(Dialog::Instrument(Instrument::Memory));
+    click_label(&ctx, &mut app, size, "Top processes");
+    assert!(!app.swarm.combined());
+    assert_eq!(app.table.pane, Pane::Processes);
+}
+
+#[test]
+fn byte_opens_the_process_it_names() {
+    use crate::patterns::{Finding, Kind, Reports};
+    for size in [vec2(960., 630.), vec2(1300., 630.), vec2(1760., 930.)] {
+        let (ctx, mut app) = fixture();
+        app.byte.enabled = true;
+        if size.x < 1300. {
+            app.dialog = Some(Dialog::Guide);
+        }
+        populate(&mut app, 122);
+        let mut reports = Reports::default();
+        for report in &mut reports {
+            report.covered = 60.;
+            report.findings.push(Finding {
+                name: "Render.exe".into(),
+                pid: 122,
+                started: 1,
+                observed: 60.,
+                kind: Kind::SustainedCpu { mean: 30. },
+            });
+        }
+        app.byte.set_patterns(reports);
+        app.byte.open_patterns();
+        render(&ctx, &mut app, size, vec![]);
+        let out = render(&ctx, &mut app, size, vec![]);
+        let (_, name) = labels(&out)
+            .filter(|(s, _)| *s == "Render.exe")
+            .last()
+            .unwrap();
+        let (_, detail) = labels(&out)
+            .find(|(s, r)| s.contains("  ·  ") && r.left() == name.left() && r.top() > name.top())
+            .unwrap();
+        let (_, value) = labels(&out)
+            .find(|(_, r)| r.left() > name.right() && (r.center().y - name.center().y).abs() < 3.)
+            .unwrap();
+        assert!(detail.right() < value.right() - 17.);
+        click_at(
+            &ctx,
+            &mut app,
+            size,
+            pos2(value.right() - 5., detail.center().y),
+        );
+        assert_eq!(app.dialog, Some(Dialog::Process(Identity::Process(122, 1))));
+    }
+}
+
+#[test]
+fn a_named_highlight_opens_one_match_or_filters_to_every_instance() {
+    let (_, mut app) = fixture();
+    populate(&mut app, 122);
+    let name = app.table.active()[0].name.clone();
+    let shared = app.table.active().iter().filter(|r| r.name == name).count() > 1;
+    app.dialog = Some(Dialog::Guide);
+    app.follow(crate::ui::byte::Lead::Name(name.clone()));
+    assert_eq!(matches!(app.dialog, Some(Dialog::Process(_))), !shared);
+    app.dialog = Some(Dialog::Guide);
+    app.follow(crate::ui::byte::Lead::Name("Closed app".into()));
+    assert!(app.dialog.is_none());
+    assert_eq!(app.table.filter, "Closed app");
 }

@@ -2690,11 +2690,12 @@ dependencies = [
 
 [[package]]
 name = "winres"
-version = "0.5.0"
+version = "0.6.1"
 dependencies = [
  "eframe",
  "flate2",
  "png",
+ "raw-window-handle",
  "rusqlite",
  "serde",
  "serde_json",

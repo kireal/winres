@@ -2,7 +2,7 @@
 use super::*;
 use crate::ui::{
     App, Dialog,
-    tests::{click_label, fixture, key, labels, render},
+    tests::{click_at, click_label, fixture, key, labels, render},
 };
 
 fn host(name: &str, label: &str) -> Peer {
@@ -216,6 +216,19 @@ fn settings_add_by_enter_open_a_row_and_remove_only_after_confirmation() {
     assert_eq!(app.dialog, Some(Dialog::Machine(1)));
     click_label(&ctx, &mut app, size, "Edit");
     assert_eq!(app.dialog, Some(Dialog::Swarm));
+    render(&ctx, &mut app, size, vec![]);
+    let out = render(&ctx, &mut app, size, vec![]);
+    let pos = labels(&out)
+        .find(|(s, _)| *s == "Remove")
+        .unwrap()
+        .1
+        .center();
+    click_at(&ctx, &mut app, size, pos);
+    let out = render(&ctx, &mut app, size, vec![]);
+    assert!(labels(&out).any(|(s, r)| s == "Cancel" && r.contains(pos)));
+    click_at(&ctx, &mut app, size, pos);
+    assert_eq!(app.swarm.peers.len(), 1);
+    assert!(labels(&render(&ctx, &mut app, size, vec![])).any(|(s, _)| s == "Remove"));
     click_label(&ctx, &mut app, size, "Remove");
     assert_eq!(app.swarm.peers.len(), 1);
     click_label(&ctx, &mut app, size, "Remove Host");
@@ -259,6 +272,47 @@ fn small_and_large_windows_keep_the_actions_and_metrics_visible() {
                 labels(&out).any(|(name, r)| name == expected && r.is_finite()),
                 "missing {expected} at {size:?}"
             );
+        }
+    }
+}
+
+#[test]
+fn a_host_without_live_readings_says_so_in_its_row_and_detail() {
+    for size in [vec2(960., 630.), vec2(1760., 930.)] {
+        let (ctx, mut app) = fixture();
+        app.table.pane = Pane::Swarm;
+        app.table.expanded = true;
+        let now = Instant::now();
+        let mut states = vec![];
+        let old = now.checked_sub(Duration::from_secs(60)).unwrap();
+        for (name, status) in [
+            ("Alpha", Status::Live(now, reading(18.))),
+            ("Bravo", Status::Live(old, reading(18.))),
+            ("Delta", Status::Trouble(Failure::Offline, None)),
+        ] {
+            let mut peer = host(&name.to_lowercase(), name);
+            peer.model = Some("M4 Pro".into());
+            app.swarm.peers.push(peer);
+            states.push(status);
+        }
+        // Opening the pane starts every connection afresh.
+        render(&ctx, &mut app, size, vec![]);
+        for (peer, status) in app.swarm.peers.iter_mut().zip(states) {
+            peer.status = status;
+        }
+        let out = render(&ctx, &mut app, size, vec![]);
+        for text in ["M4 Pro", "Delayed · M4 Pro", "Offline · M4 Pro"] {
+            assert!(labels(&out).any(|(s, _)| s == text), "missing {text}");
+        }
+        assert!(labels(&out).any(|(s, _)| s.starts_with("Delayed. Last sample 60s ago.")));
+        for (idx, state) in [(1, None), (2, Some("Delayed")), (3, Some("Offline"))] {
+            app.dialog = Some(Dialog::Machine(idx));
+            render(&ctx, &mut app, size, vec![]);
+            let out = render(&ctx, &mut app, size, vec![]);
+            for word in ["Live", "Delayed", "Offline"] {
+                let shown = labels(&out).any(|(s, _)| s == word);
+                assert_eq!(shown, state == Some(word), "{word} for host {idx}");
+            }
         }
     }
 }
@@ -423,7 +477,7 @@ fn top_switch_works_in_small_and_large_windows_and_restores_prior_pane() {
         assert!(app.swarm.board.ranking_enabled);
         assert_eq!(app.table.pane, Pane::Swarm);
         let frame = render(&ctx, &mut app, size / ctx.zoom_factor(), vec![]);
-        for expected in ["TOP PROCESSES", "CPU", "MEMORY", "NETWORK", "DISK I/O"] {
+        for expected in ["PROCESSES", "CPU", "MEMORY", "NETWORK", "DISK I/O"] {
             assert!(
                 labels(&frame).any(|(s, r)| s == expected && r.is_finite()),
                 "{expected} at {size:?}"
@@ -900,4 +954,685 @@ fn viewer_identity_follows_the_actual_peer_across_duplicate_labels_and_reorderin
     app.swarm.replace_hosts(vec![second.clone()]);
     app.swarm.replace_hosts(vec![second, first]);
     assert_ne!(snapshot(&app)[2], initial[1]);
+}
+
+#[test]
+fn compact_swarm_card_keeps_technical_views_in_the_more_menu() {
+    let (ctx, mut app) = fixture();
+    app.private = true;
+    app.set_dashboard(true);
+    let size = vec2(960., 630.);
+    render(&ctx, &mut app, size, vec![]);
+    render(&ctx, &mut app, size, vec![key(Key::G)]);
+    assert!(app.card_tree.as_ref().unwrap().is_tasks());
+    click_label(&ctx, &mut app, size, "More");
+    let out = render(&ctx, &mut app, size, vec![]);
+    assert!(labels(&out).any(|(s, _)| s == "Top processes"));
+    assert!(labels(&out).any(|(s, _)| s == "Process trees"));
+    render(&ctx, &mut app, size, vec![key(Key::Escape)]);
+    let out = render(&ctx, &mut app, size, vec![]);
+    assert!(app.card_tree.as_ref().unwrap().is_tasks());
+    assert!(!labels(&out).any(|(s, _)| s == "Top processes"));
+    click_label(&ctx, &mut app, size, "More");
+    click_label(&ctx, &mut app, size, "Process trees");
+    let out = render(&ctx, &mut app, size, vec![]);
+    let bounds = |label: &str| labels(&out).find(|(s, _)| *s == label).unwrap().1;
+    assert!(bounds("TREES").right() < bounds("Tasks").left());
+    click_label(&ctx, &mut app, size, "Tasks");
+    assert!(app.card_tree.as_ref().unwrap().is_tasks());
+    click_label(&ctx, &mut app, size, "More");
+    click_label(&ctx, &mut app, size, "Top processes");
+    assert!(app.card_tree.is_none());
+}
+
+#[test]
+fn swarm_expand_stays_in_one_place_and_preserves_the_selected_view() {
+    let (ctx, mut app) = fixture();
+    app.private = true;
+    app.set_dashboard(true);
+    let size = vec2(960., 630.);
+    render(&ctx, &mut app, size, vec![]);
+    let out = render(&ctx, &mut app, size, vec![]);
+    let expand = labels(&out).find(|(s, _)| *s == "More").unwrap().1.center() + vec2(49., 0.);
+    for (name, title) in [
+        ("Top processes", "PROCESS TREES"),
+        ("Usage", "USAGE"),
+        ("Tasks", "TASKS"),
+        ("Process trees", "PROCESS TREES"),
+    ] {
+        if name == "Process trees" {
+            click_label(&ctx, &mut app, size, "More");
+        }
+        if name != "Top processes" {
+            click_label(&ctx, &mut app, size, name);
+        }
+        render(&ctx, &mut app, size, vec![]);
+        click_at(&ctx, &mut app, size, expand);
+        assert_eq!(app.dialog, Some(Dialog::Tree));
+        render(&ctx, &mut app, size, vec![]);
+        let out = render(&ctx, &mut app, size, vec![]);
+        assert!(
+            labels(&out).any(|(s, _)| s == title),
+            "missing {title} from {name}"
+        );
+        render(&ctx, &mut app, size, vec![key(Key::Escape)]);
+        assert!(app.dialog.is_none());
+    }
+}
+
+#[test]
+fn personal_dashboard_toggles_in_place_and_requests_only_visible_tree_sources() {
+    let (ctx, mut app) = fixture();
+    app.private = true;
+    app.set_dashboard(true);
+    app.swarm.peers = vec![
+        host("lab", "Lab"),
+        host("dev@orb", "Nested"),
+        host("other", "Held"),
+    ];
+    app.swarm.peers[2].held = true;
+    let size = vec2(1320., 850.);
+    render(&ctx, &mut app, size, vec![]);
+    let watches = app
+        .swarm
+        .peers
+        .iter()
+        .map(|p| p.watch.clone())
+        .collect::<Vec<_>>();
+    let send = |i: usize| {
+        watches[i].send_test_tree(
+            Status::Live(Instant::now(), reading(80.)),
+            "|401,0,101,5,10,claude|402,401,102,60,200,python3",
+        )
+    };
+    assert!(!send(0));
+    click_label(&ctx, &mut app, size, "More");
+    click_label(&ctx, &mut app, size, "Process trees");
+    assert!(send(0));
+    assert!(!send(1) && !send(2));
+    app.swarm
+        .record_intervals([(history_time(), Some(reading(10.)))].into());
+    click_label(&ctx, &mut app, size, "Groups");
+    let out = render(&ctx, &mut app, size, vec![]);
+    assert!(labels(&out).any(|(s, _)| matches!(s, "PROCESS TREES" | "TREES")));
+    for expected in ["CPU", "NETWORK", "DISK I/O", "claude", "python3", "Lab"] {
+        assert!(
+            labels(&out).any(|(s, _)| s == expected),
+            "missing {expected}"
+        );
+    }
+    assert!(app.card_tree.is_some() && !app.can_mirror());
+    render(&ctx, &mut app, size, vec![key(Key::T)]);
+    assert!(app.card_tree.is_none() && app.can_mirror());
+    assert!(watches[0].tree().is_none() && !send(0));
+    click_label(&ctx, &mut app, size, "Trees");
+    assert_eq!(app.dialog, Some(Dialog::Tree));
+    assert!(send(0) && send(1) && !send(2));
+    for tab in ["Usage", "Tasks"] {
+        click_label(&ctx, &mut app, size, tab);
+        assert!(send(0) && !send(1) && !send(2));
+    }
+    click_label(&ctx, &mut app, size, "Tree");
+    assert!(send(0) && send(1) && !send(2));
+    let source = app.swarm.tree_id(1).unwrap();
+    app.tree = Some(crate::ui::tree::Panel::focused(source, None));
+    render(&ctx, &mut app, size, vec![]);
+    assert!(send(0) && !send(1));
+    click_label(&ctx, &mut app, size, "Freeze");
+    assert!(!send(0));
+    click_label(&ctx, &mut app, size, "Resume");
+    assert!(send(0));
+    app.dialog = None;
+    render(&ctx, &mut app, size, vec![]);
+    assert!(!send(0));
+}
+
+#[test]
+fn dashboard_groups_follow_an_agent_onto_another_machine_without_host_sections() {
+    use crate::{
+        archive::cli::jobs::{TreeJob, tree_host},
+        process::tree::Launcher,
+        telemetry::host::ProcessSample,
+    };
+    let (ctx, mut app) = fixture();
+    app.private = true;
+    app.set_dashboard(true);
+    app.swarm.peers = vec![host("gpu", "GPU worker")];
+    let size = vec2(1760., 930.);
+    app.sample.host.processes = [
+        (401, 1, "claude"),
+        (402, 401, "ssh"),
+        (403, 1, "codex"),
+        (404, 403, "helper"),
+    ]
+    .into_iter()
+    .map(|(pid, parent_pid, name)| ProcessSample {
+        pid,
+        parent_pid,
+        name: name.into(),
+        started: u64::from(pid - 300),
+        cpu_pct: 1.,
+        rates_valid: true,
+        memory: 1 << 20,
+        ..Default::default()
+    })
+    .collect();
+    app.table.update(&mut app.sample.clone(), false);
+    click_label(&ctx, &mut app, size, "Tasks");
+    assert!(app.card_tree.as_ref().unwrap().is_tasks());
+    click_label(&ctx, &mut app, size, "More");
+    click_label(&ctx, &mut app, size, "Process trees");
+    let watch = app.swarm.peers[0].watch.clone();
+    assert!(watch.send_test_tree(
+        Status::Live(Instant::now(), reading(80.)),
+        "|401,0,101,5,10,sshd-session|402,401,102,60,200,python3"
+    ));
+    app.swarm
+        .record_intervals([(history_time(), Some(reading(10.)))].into());
+    let job = |host, name: &str| TreeJob {
+        task: "Load records".into(),
+        id: name.into(),
+        host,
+        pid: 402,
+        name: name.into(),
+        started_ms: 10,
+        launcher: Launcher {
+            agent: "Claude".into(),
+            session: "data-42".into(),
+        },
+        ssh_link: Some("load-1".into()),
+        command_hint: (name == "python3").then(|| "load_data.py".into()),
+    };
+    app.card_tree.as_mut().unwrap().test_declarations(vec![
+        job(tree_host("local"), "ssh"),
+        job(tree_host(&watch.host.history_key()), "python3"),
+    ]);
+    render(&ctx, &mut app, size, vec![]);
+    render(&ctx, &mut app, size, vec![]);
+    let frame = render(&ctx, &mut app, size, vec![]);
+    let rows = labels(&frame).collect::<Vec<_>>();
+    let row = |label| {
+        rows.iter()
+            .find(|(s, _)| *s == label)
+            .unwrap_or_else(|| {
+                panic!(
+                    "Missing {label} in {:?}",
+                    rows.iter().map(|v| v.0).collect::<Vec<_>>()
+                )
+            })
+            .1
+    };
+    let chain = ["claude", "ssh", "sshd-session", "python3"].map(row);
+    for pair in chain.windows(2) {
+        assert!(pair[1].left() > pair[0].left());
+        assert!((pair[1].center().y - pair[0].center().y - 25.).abs() < 1.);
+    }
+    assert!(rows.iter().any(|(s, _)| s.contains("data-42")));
+    assert!(rows.iter().any(|(s, _)| s.contains("codex")));
+    assert!(!rows.iter().any(|(s, _)| *s == "helper"));
+    assert!((row("GPU worker").center().y - chain[2].center().y).abs() < 1.);
+    click_label(&ctx, &mut app, size, "python3");
+    assert_eq!(app.dialog, Some(Dialog::Tree));
+    let frame = render(&ctx, &mut app, size, vec![]);
+    for label in [
+        "Branch cores",
+        "Host",
+        "Linked",
+        "claude",
+        "ssh",
+        "sshd-session",
+        "python3",
+        "Data load",
+    ] {
+        assert!(labels(&frame).any(|(s, _)| s == label), "Missing {label}");
+    }
+    render(&ctx, &mut app, size, vec![key(Key::Escape)]);
+    assert_eq!(app.dialog, Some(Dialog::Tree));
+    render(&ctx, &mut app, size, vec![key(Key::Escape)]);
+    assert_eq!(app.dialog, None);
+    assert!(app.card_tree.is_some());
+}
+
+#[test]
+fn a_task_opens_host_costs_before_showing_any_processes() {
+    use crate::{
+        archive::cli::jobs::{TreeJob, tree_host},
+        process::tree::Launcher,
+    };
+    let (ctx, mut app) = fixture();
+    app.private = true;
+    app.set_dashboard(true);
+    app.swarm.peers = vec![
+        host("dispatch", "Coordinator"),
+        host("compute", "GPU worker"),
+    ];
+    let size = vec2(1280., 790.);
+    click_label(&ctx, &mut app, size, "Tasks");
+    let jobs = app
+        .swarm
+        .peers
+        .iter()
+        .enumerate()
+        .map(|(i, p)| {
+            let mut sample = reading(60.);
+            sample.capacity = Some([4., 24.][i]);
+            let data = if i == 0 {
+                "|401,0,101,0,0,claude|402,401,102,50,1073741824,ssh"
+            } else {
+                "|401,0,101,0,0,sshd-session|402,401,102,50,3221225472,python3"
+            };
+            assert!(
+                p.watch
+                    .send_test_tree(Status::Live(Instant::now(), sample), data)
+            );
+            TreeJob {
+                id: format!("assignment-{i}"),
+                task: "Prepare images".into(),
+                host: tree_host(&p.watch.host.history_key()),
+                pid: 402,
+                name: ["ssh", "python3"][i].into(),
+                started_ms: 7,
+                launcher: Launcher {
+                    agent: "Claude".into(),
+                    session: "prep-42".into(),
+                },
+                ssh_link: Some("load-worker".into()),
+                command_hint: (i == 1).then(|| "load_data.py".into()),
+            }
+        })
+        .collect();
+    app.card_tree.as_mut().unwrap().test_declarations(jobs);
+    let draw = |app: &mut App| {
+        render(&ctx, app, size, vec![]);
+        render(&ctx, app, size, vec![])
+    };
+    let has = |out: &FullOutput, label: &str| labels(out).any(|(s, _)| s == label);
+    let out = draw(&mut app);
+    assert_eq!(
+        labels(&out).filter(|(s, _)| *s == "Prepare images").count(),
+        1
+    );
+    for text in ["ACTIVITY", "Tasks", "14.00", "4.00 GiB"] {
+        assert!(has(&out, text), "missing {text}");
+    }
+    assert!(labels(&out).any(|(s, _)| s.contains("GPU worker + Coordinator")));
+    assert!(!has(&out, "ssh") && !has(&out, "python3") && !app.can_mirror());
+    click_label(&ctx, &mut app, size, "Prepare images");
+    assert_eq!(app.dialog, Some(Dialog::Tree));
+    let out = draw(&mut app);
+    for text in ["Runs on", "12.00", "2.00", "Run tree", "prep-42"] {
+        assert!(has(&out, text), "missing {text}");
+    }
+    assert!(!has(&out, "python3") && has(&out, "14.00 cores"));
+    click_label(&ctx, &mut app, size, "GPU worker");
+    let out = draw(&mut app);
+    assert!(has(&out, "12.00 cores") && !has(&out, "14.00 cores"));
+    // Coordinator also has an overhead row. Click the host's CPU reading.
+    click_label(&ctx, &mut app, size, "2.00");
+    assert!(has(&draw(&mut app), "2.00 cores"));
+    click_label(&ctx, &mut app, size, "2.00");
+    assert!(has(&draw(&mut app), "14.00 cores"));
+    click_label(&ctx, &mut app, size, "Run tree");
+    let out = draw(&mut app);
+    for text in [
+        "Back",
+        "Full run including the launcher and its other tasks",
+        "Linked",
+        "claude",
+        "ssh",
+        "sshd-session",
+        "python3",
+    ] {
+        assert!(has(&out, text), "missing {text}");
+    }
+    // Both the original card and the sheet retain their Tasks tab.
+    assert_eq!(labels(&out).filter(|(s, _)| *s == "Tasks").count(), 2);
+    assert!(!has(&out, "By launcher"));
+    click_label(&ctx, &mut app, size, "python3");
+    let out = draw(&mut app);
+    assert!(has(&out, "PID 402"));
+    render(&ctx, &mut app, size, vec![key(Key::Escape)]);
+    assert!(has(&draw(&mut app), "Back"));
+    click_label(&ctx, &mut app, size, "Back");
+    let out = draw(&mut app);
+    assert!(has(&out, "12.00") && !has(&out, "python3"));
+    click_label(&ctx, &mut app, size, "Prepare images");
+    let out = draw(&mut app);
+    assert!(!has(&out, "12.00"));
+    render(&ctx, &mut app, size, vec![key(Key::Escape)]);
+    assert!(app.dialog.is_none());
+    assert!(app.card_tree.as_ref().unwrap().is_tasks());
+}
+
+#[test]
+fn usage_follows_the_dashboard_scope_and_opens_per_host_costs() {
+    for size in [vec2(960., 630.), vec2(1760., 930.)] {
+        let (ctx, mut app) = fixture();
+        app.private = true;
+        app.swarm.peers = vec![
+            host("gpu", "Worker A"),
+            host("build", "Worker B"),
+            host("dev@orb", "Nested"),
+            host("offline", "Offline"),
+        ];
+        click_label(&ctx, &mut app, size, "Usage");
+        assert!(app.local_tree.as_ref().unwrap().is_usage());
+        app.set_dashboard(true);
+        render(&ctx, &mut app, size, vec![]);
+        assert!(app.local_tree.is_none() && app.card_tree.as_ref().unwrap().is_usage());
+        let send = |peer: &Peer, cores: f32| {
+            let mut sample = reading(60.);
+            sample.capacity = Some(cores);
+            peer.watch.send_test_tree(
+                Status::Live(Instant::now(), sample),
+                "|10,1,10,0,0,claude|11,10,11,50,1073741824,python3",
+            )
+        };
+        assert!(send(&app.swarm.peers[0], 4.));
+        assert!(send(&app.swarm.peers[1], 24.));
+        assert!(!send(&app.swarm.peers[2], 10.));
+        render(&ctx, &mut app, size, vec![]);
+        let out = render(&ctx, &mut app, size, vec![]);
+        for value in [
+            "ACTIVITY",
+            "Usage",
+            "Claude",
+            "2 hosts",
+            "14.00",
+            "2.00 GiB",
+            "2/4 live hosts",
+        ] {
+            assert!(
+                labels(&out).any(|(s, _)| s == value),
+                "missing {value} at {size:?}"
+            );
+        }
+        assert!(!app.can_mirror());
+        assert!(!labels(&out).any(|(s, _)| s == "python3"));
+        click_label(&ctx, &mut app, size, "Claude");
+        let out = render(&ctx, &mut app, size, vec![]);
+        for value in [
+            "Back",
+            "Worker A",
+            "Worker B",
+            "2.00",
+            "12.00",
+            "14.00 cores",
+            "Group total",
+        ] {
+            assert!(
+                labels(&out).any(|(s, _)| s == value),
+                "missing {value} at {size:?}"
+            );
+        }
+        // Both peers use PID 11. The two identically named activities
+        // have independent host identities, costs and graph histories.
+        for (cell, machine, cpu) in [
+            ("12.00", "Worker B", "12.00 cores"),
+            ("2.00", "Worker A", "2.00 cores"),
+        ] {
+            click_label(&ctx, &mut app, size, cell);
+            let out = render(&ctx, &mut app, size, vec![]);
+            assert!(labels(&out).any(|(s, _)| s.contains("Python job") && s.contains(machine)));
+            assert!(labels(&out).any(|(s, _)| s == cpu));
+            assert!(labels(&out).any(|(s, _)| s == "1.00 GiB"));
+            assert!(
+                !labels(&out).any(|(s, _)| matches!(s, "14.00 cores" | "PC I/O" | "PC power ~"))
+            );
+        }
+        click_label(&ctx, &mut app, size, "Back");
+        assert!(labels(&render(&ctx, &mut app, size, vec![])).any(|(s, _)| s == "14.00 cores"));
+        click_label(&ctx, &mut app, size, "Back");
+        render(&ctx, &mut app, size, vec![key(Key::Escape)]);
+        assert!(app.dialog.is_none());
+        app.set_dashboard(false);
+        let out = render(&ctx, &mut app, size, vec![]);
+        assert!(app.card_tree.is_none() && app.local_tree.as_ref().unwrap().is_usage());
+        assert!(!labels(&out).any(|(s, _)| s == "Claude"));
+        assert!(!send(&app.swarm.peers[0], 4.));
+        click_label(&ctx, &mut app, size, "Process");
+        assert!(app.can_mirror());
+        app.set_dashboard(true);
+        click_label(&ctx, &mut app, size, "Usage");
+        assert!(app.card_tree.as_ref().unwrap().is_usage());
+    }
+}
+
+#[test]
+fn byte_and_report_share_usage_tasks_without_charging_another_machine() {
+    use crate::{
+        archive::cli::jobs::{TreeJob, tree_host},
+        process::tree::Launcher,
+    };
+    for size in [vec2(960., 630.), vec2(1440., 870.)] {
+        let (ctx, mut app) = fixture();
+        app.private = true;
+        app.byte.enabled = true;
+        app.set_dashboard(true);
+        app.swarm.peers = vec![
+            host("cpu", "Dispatcher"),
+            host("worker", "GPU worker"),
+            host("dev@orb", "Nested"),
+            host("held", "Held"),
+        ];
+        app.swarm.peers[3].held = true;
+        click_label(&ctx, &mut app, size, "Usage");
+        let watches = app
+            .swarm
+            .peers
+            .iter()
+            .map(|p| p.watch.clone())
+            .collect::<Vec<_>>();
+        let send = |i: usize| {
+            let mut sample = reading(60.);
+            sample.capacity = Some([4., 24., 12., 12.][i]);
+            let data = if i == 0 {
+                "|401,0,101,0,0,claude|402,401,102,50,1073741824,ssh"
+            } else {
+                "|401,0,101,0,0,sshd-session|402,401,102,50,3221225472,python3"
+            };
+            watches[i].send_test_tree(Status::Live(Instant::now(), sample), data)
+        };
+        assert!(send(0) && send(1) && !send(2) && !send(3));
+        let jobs = (0..2)
+            .map(|i| TreeJob {
+                id: format!("job-{i}"),
+                task: "Prepare images".into(),
+                host: tree_host(&watches[i].host.history_key()),
+                pid: 402,
+                name: ["ssh", "python3"][i].into(),
+                started_ms: 7,
+                launcher: Launcher {
+                    agent: "Claude".into(),
+                    session: "prep-42".into(),
+                },
+                ssh_link: Some("join".into()),
+                command_hint: None,
+            })
+            .collect();
+        app.card_tree.as_mut().unwrap().test_declarations(jobs);
+        if size.x < 1300. {
+            app.dialog = Some(Dialog::Guide);
+        }
+        let draw = |app: &mut App| {
+            render(&ctx, app, size, vec![]);
+            render(&ctx, app, size, vec![])
+        };
+        let sees = |out: &FullOutput, text: &str| labels(out).any(|(s, _)| s.contains(text));
+        let out = draw(&mut app);
+        assert!(app.byte.wants_tasks() && !app.can_mirror());
+        assert!(
+            app.task_feed.is_none(),
+            "Usage already owns the task partition"
+        );
+        for label in [
+            "TASKS BY HOST",
+            "Prepare images",
+            "14.00 cores",
+            "4.00 GiB",
+            "Task report",
+            "2/3 hosts",
+        ] {
+            assert!(sees(&out, label), "missing {label} at {size:?}");
+        }
+        click_label(&ctx, &mut app, size, "Task RAM");
+        assert!(sees(&draw(&mut app), "75% of its RAM"));
+        click_label(&ctx, &mut app, size, "By host");
+        let out = draw(&mut app);
+        assert!(sees(&out, "GPU worker leads") && sees(&out, "12.00 cores"));
+        click_label(&ctx, &mut app, size, "Task report");
+        assert_eq!(app.dialog, Some(Dialog::Report));
+        let out = draw(&mut app);
+        assert!(app.report.tasks_live() && !app.can_mirror());
+        assert!(sees(&out, "2/3 hosts measured") && sees(&out, "14.00 cores"));
+        assert!(send(0) && send(1) && !send(2) && !send(3));
+        click_label(&ctx, &mut app, size, "Freeze");
+        assert!(!app.report.tasks_live() && !send(0) && !send(1));
+        click_label(&ctx, &mut app, size, "GPU worker");
+        let out = draw(&mut app);
+        assert!(sees(&out, "12.00 cores") && sees(&out, "3.00 GiB") && !sees(&out, "14.00 cores"));
+        click_label(&ctx, &mut app, size, "Dispatcher");
+        let out = draw(&mut app);
+        assert!(sees(&out, "2.00 cores") && sees(&out, "1.00 GiB"));
+        click_label(&ctx, &mut app, size, "Personal Swarm");
+        click_label(&ctx, &mut app, size, "Prepare images");
+        let out = draw(&mut app);
+        assert!(sees(&out, "12.00") && sees(&out, "2.00"));
+        click_label(&ctx, &mut app, size, "12.00");
+        let out = draw(&mut app);
+        assert!(sees(&out, "Claude  ·  Prepare images") && !sees(&out, "14.00 cores"));
+        assert!(labels(&out).any(|(s, _)| s == "12.00 cores"));
+        click_label(&ctx, &mut app, size, "Personal Swarm");
+        let out = draw(&mut app);
+        assert!(sees(&out, "Claude  ·  Prepare images") && sees(&out, "14.00 cores"));
+        click_label(&ctx, &mut app, size, "Resume");
+        assert!(send(1));
+        let out = draw(&mut app);
+        assert!(sees(&out, "1/3 hosts measured") && !sees(&out, "14.00 cores"));
+        render(&ctx, &mut app, size, vec![key(Key::Escape)]);
+        assert!(app.dialog.is_none());
+        app.set_dashboard(false);
+        let out = draw(&mut app);
+        assert!(!sees(&out, "Prepare images") && !sees(&out, "GPU worker"));
+    }
+}
+
+#[test]
+fn compact_card_actions_and_usage_costs_keep_the_same_alignment() {
+    for size in [vec2(960., 630.), vec2(1360., 850.), vec2(1500., 850.)] {
+        let (ctx, mut app) = fixture();
+        app.byte.enabled = size.x == 1360.;
+        app.private = true;
+        app.set_dashboard(true);
+        app.swarm.peers = vec![host("build", "Build host")];
+        let draw = |app: &mut App| {
+            render(&ctx, app, size, vec![]);
+            render(&ctx, app, size, vec![])
+        };
+        let bounds = |out: &FullOutput, label: &str| {
+            labels(out)
+                .find(|(s, _)| *s == label)
+                .unwrap_or_else(|| panic!("missing {label} at {size:?}"))
+                .1
+        };
+        let out = draw(&mut app);
+        let controls = |out: &FullOutput| ["Usage", "Tasks", "More"].map(|name| bounds(out, name));
+        let buttons = controls(&out);
+        assert!(buttons[0].left() > bounds(&out, "PROCESSES").right() + 12.);
+        assert!(
+            buttons
+                .windows(2)
+                .all(|pair| pair[0].right() < pair[1].left()
+                    && (pair[0].center().y - pair[1].center().y).abs() < 1.)
+        );
+        click_label(&ctx, &mut app, size, "Usage");
+        assert!(app.swarm.peers[0].watch.send_test_tree(
+            Status::Live(Instant::now(), reading(50.)),
+            "|12,1,11,0,0,claude|13,12,12,50,1073741824,pytest"
+        ));
+        let out = draw(&mut app);
+        let cpu = bounds(&out, "CPU cores").right();
+        for name in ["Usage", "Tasks"] {
+            if name == "Tasks" {
+                click_label(&ctx, &mut app, size, name);
+            }
+            let out = draw(&mut app);
+            assert_eq!(controls(&out), buttons);
+            assert!(bounds(&out, "ACTIVITY").right() < buttons[0].left());
+            assert!(
+                !labels(&out)
+                    .any(|(s, _)| matches!(s, "Tree" | "List" | "Process trees" | "Top processes"))
+            );
+            assert!((cpu - bounds(&out, "5.00").right()).abs() < 1.);
+            let ram = bounds(&out, "1.00 GiB").right();
+            assert!(ram > cpu + 60. && (ram - bounds(&out, "RAM").right()).abs() < 1.);
+        }
+        click_label(&ctx, &mut app, size, "More");
+        click_label(&ctx, &mut app, size, "Process trees");
+        let trees = draw(&mut app);
+        assert_eq!(controls(&trees), buttons);
+        assert!(bounds(&trees, "TREES").right() < buttons[0].left());
+        click_label(&ctx, &mut app, size, "More");
+        click_label(&ctx, &mut app, size, "Top processes");
+        assert_eq!(controls(&draw(&mut app)), buttons);
+        assert!(app.card_tree.is_none());
+    }
+}
+
+#[test]
+fn compact_swarm_search_keeps_room_for_a_query() {
+    for size in [vec2(960., 630.), vec2(960., 830.), vec2(1300., 850.)] {
+        let (ctx, mut app) = fixture();
+        app.byte.enabled = true;
+        app.table.pane = Pane::Swarm;
+        render(&ctx, &mut app, size, vec![]);
+        let out = render(&ctx, &mut app, size, vec![]);
+        let field = ctx.read_response(search_id()).unwrap().rect;
+        let trees = labels(&out).find(|(s, _)| *s == "Trees").unwrap().1;
+        assert!(
+            field.width() >= 55. && field.right() < trees.left(),
+            "{size:?} {field:?}"
+        );
+    }
+}
+
+#[test]
+fn the_dashboard_switch_carries_the_view_but_no_machine_readings() {
+    use crate::ui::tree::{VIEWS, View as Mode};
+    let (ctx, mut app) = fixture();
+    app.private = true;
+    let size = vec2(1360., 850.);
+    for mode in VIEWS {
+        mode.select(&mut app.local_tree);
+        app.set_dashboard(true);
+        render(&ctx, &mut app, size, vec![]);
+        assert_eq!(Mode::current(app.card_tree.as_ref()), mode);
+        assert!(app.local_tree.is_none());
+        app.set_dashboard(false);
+        render(&ctx, &mut app, size, vec![]);
+        assert_eq!(Mode::current(app.local_tree.as_ref()), mode);
+        assert!(app.card_tree.is_none());
+    }
+}
+
+#[test]
+fn connecting_cannot_turn_the_same_click_into_disconnect() {
+    let (ctx, mut app) = fixture();
+    let size = vec2(960., 630.);
+    app.table.pane = Pane::Swarm;
+    app.swarm.peers = vec![host("studio", "Demo")];
+    app.swarm.peers[0].held = true;
+    app.dialog = Some(Dialog::Machine(1));
+    let buttons = |app: &mut App| {
+        let out = render(&ctx, app, size, vec![]);
+        ["Connect", "Disconnect", "Edit"]
+            .map(|title| labels(&out).filter(|(s, _)| *s == title).last().unwrap().1)
+    };
+    render(&ctx, &mut app, size, vec![]);
+    let fixed = buttons(&mut app);
+    for i in [0, 0, 1, 1] {
+        click_at(&ctx, &mut app, size, fixed[i].center());
+        assert_eq!(buttons(&mut app), fixed);
+        assert_eq!(app.swarm.peers[0].held, i == 1);
+    }
 }

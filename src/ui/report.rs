@@ -9,6 +9,7 @@ use crate::archive::{
 use eframe::egui::*;
 use std::{sync::mpsc, time::Duration};
 
+mod tasks;
 #[cfg(test)]
 mod tests;
 mod tracks;
@@ -21,6 +22,7 @@ pub(super) struct State {
     discard: bool,
     result: Option<Answer>,
     replay: Replay,
+    tasks: Option<tasks::View>,
 }
 
 impl Default for State {
@@ -32,6 +34,7 @@ impl Default for State {
             discard: false,
             result: None,
             replay: Replay::default(),
+            tasks: None,
         }
     }
 }
@@ -50,7 +53,28 @@ impl State {
         self.replay.next = None;
     }
 
+    pub(super) fn is_tasks(&self) -> bool {
+        self.tasks.is_some()
+    }
+
+    pub(super) fn tasks_live(&self) -> bool {
+        self.tasks.as_ref().is_some_and(|v| v.frozen.is_none())
+    }
+
+    pub(super) fn tracked_task(&self) -> Option<Id> {
+        self.tasks
+            .as_ref()
+            .filter(|v| v.frozen.is_none())
+            .and_then(|v| v.open)
+    }
+
+    pub(super) fn open_tasks(&mut self) {
+        self.tasks = Some(Default::default());
+        self.replay.next = None;
+    }
+
     pub(super) fn dismiss(&mut self) {
+        self.tasks = None;
         if self.pending.is_some() || self.result.is_some() {
             self.invalidate();
             self.replay = Replay::default();
@@ -192,9 +216,15 @@ impl State {
                     stamp(data.start_ms, true),
                     stamp(data.end_ms, true)
                 );
+                let width = x - area.left() - 410.;
+                let dates = if width < 220. {
+                    format!("To {}", stamp(data.end_ms, true))
+                } else {
+                    dates
+                };
                 fit(
                     ui.painter(),
-                    rect(area.left() + 202., y - 11., x - area.left() - 210., 22.),
+                    rect(area.left() + 401., y - 11., width, 22.),
                     &dates,
                     mono(12.),
                     MUTED,
@@ -787,5 +817,50 @@ fn totals(ui: &Ui, r: Rect, data: &Report) {
             Sense::hover(),
         )
         .on_hover_text(tip);
+    }
+}
+
+impl super::App {
+    pub(super) fn show_report(&mut self, ui: &mut Ui, area: Rect, y: f32) {
+        let x = area.left() + 201.;
+        if choice(
+            ui,
+            rect(x, y - 14., 80., 28.),
+            "report-view",
+            "History",
+            self.report.tasks.is_none(),
+        ) {
+            self.report.tasks = None;
+        }
+        if choice(
+            ui,
+            rect(x + 84., y - 14., 104., 28.),
+            "report-view",
+            "Tasks now",
+            self.report.tasks.is_some(),
+        ) && self.report.tasks.is_none()
+        {
+            self.report.open_tasks();
+        }
+        if let Some(mut tasks) = self.report.tasks.take() {
+            let data = tasks.frozen.clone().unwrap_or_else(|| {
+                self.task_snapshot(ui.ctx(), self.table.pane == super::Pane::Swarm)
+            });
+            tasks.show(ui, area, y, self.logo.id(), data);
+            self.report.tasks = Some(tasks);
+        } else {
+            if self.report.show(
+                ui,
+                area,
+                y,
+                self.logo.id(),
+                self.private,
+                self.recorder.mode,
+            ) {
+                self.confirm_clear = false;
+                self.recorder.dismiss_clear_status();
+                self.dialog = Some(super::Dialog::Recording);
+            }
+        }
     }
 }

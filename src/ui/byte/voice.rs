@@ -21,7 +21,55 @@ pub(super) enum Ask {
     Apps,
     Temperatures(Option<Topic>),
     Help,
+    Earlier,
     Unrecognized,
+}
+
+/// A clock time or named part of the calendar, rather than an interval such
+/// as 30m. Byte's journal and the archive answers cannot look one up.
+pub(super) fn names_moment(input: &str) -> bool {
+    let lower = input.to_lowercase();
+    let digits = |s: &str| (1..=2).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_digit());
+    let clock = lower.split_whitespace().any(|w| {
+        let w = w.trim_matches(|c: char| !c.is_alphanumeric());
+        w.split_once(':').is_some_and(|(hour, rest)| {
+            let minute = rest.trim_end_matches(|c: char| c.is_ascii_alphabetic());
+            digits(hour) && minute.len() == 2 && digits(minute)
+        })
+    });
+    let words: Vec<_> = lower
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|s| !s.is_empty())
+        .collect();
+    clock
+        || words
+            .windows(2)
+            .any(|w| digits(w[0]) && matches!(w[1], "am" | "pm"))
+        || words.iter().any(|w| {
+            w.strip_suffix("am")
+                .or_else(|| w.strip_suffix("pm"))
+                .is_some_and(digits)
+                || matches!(
+                    *w,
+                    "today"
+                        | "tonight"
+                        | "night"
+                        | "morning"
+                        | "noon"
+                        | "afternoon"
+                        | "evening"
+                        | "midnight"
+                        | "monday"
+                        | "tuesday"
+                        | "wednesday"
+                        | "thursday"
+                        | "friday"
+                        | "saturday"
+                        | "sunday"
+                )
+        })
+        || matches!(words.as_slice(), [.., "at", hour] if digits(hour)
+            && hour.parse().is_ok_and(|h: u8| h <= 24) && !lower.contains('%'))
 }
 
 pub(super) fn parse(input: &str) -> (Ask, Option<u64>) {
@@ -38,6 +86,9 @@ pub(super) fn parse(input: &str) -> (Ask, Option<u64>) {
     // must leave the host window and its process leaders out of the reply.
     if let Some(question) = containers::parse(&words) {
         return (Ask::Containers(question), None);
+    }
+    if names_moment(input) || has(&["yesterday", "week", "weeks", "month", "months"]) {
+        return (Ask::Earlier, None);
     }
     let mut span = None;
     let gpu = has(&["gpu", "graphics", "video", "graphicscard"]);
@@ -304,6 +355,15 @@ fn number(f: &Finding) -> String {
         format!("{:.1} W", f.value)
     } else {
         format!("{:.1}%", f.value)
+    }
+}
+
+/// The executable an event's own text names, if any.
+pub(super) fn leader(f: &Finding) -> Option<&str> {
+    match f.pattern {
+        Pattern::Busy { .. } => f.busy_leader.as_ref().map(|l| &*l.name),
+        Pattern::Burst { .. } | Pattern::Peak => f.actor.as_ref().map(|a| &*a.name),
+        Pattern::MemoryChange { .. } => None,
     }
 }
 
@@ -773,6 +833,12 @@ pub(super) fn answer(ask: Ask, r: &Report, snapshot: Option<&containers::Summary
                 "I can check the last 15, 30 or 60 minutes. Pick one of those time windows below.",
             );
         }
+        Ask::Earlier => {
+            return say(
+                0,
+                "I can’t look up that time. I remember the last hour at most. Open Report (Ctrl+R) for older activity.",
+            );
+        }
         Ask::Help => {
             return say(
                 1,
@@ -844,7 +910,9 @@ pub(super) fn answer(ask: Ask, r: &Report, snapshot: Option<&containers::Summary
         Ask::Temperatures(chip) => temperatures(r, chip),
         Ask::Spikes => r.findings.iter().find(|f|matches!(f.pattern,Pattern::Burst{..}))
             .map_or_else(|| say(1, "No transfer bursts yet. I compare disk and network rates with up to a minute of earlier readings."), highlight),
-        Ask::Containers(_) | Ask::Help | Ask::Unrecognized | Ask::Window => unreachable!(),
+        Ask::Containers(_) | Ask::Earlier | Ask::Help | Ask::Unrecognized | Ask::Window => {
+            unreachable!()
+        }
     }
 }
 
@@ -933,6 +1001,34 @@ mod tests {
         );
         let disk = answer(Ask::DiskLeader(Write), &r, None).text;
         assert!(disk.contains("worker.exe") && disk.contains("only counted"));
+    }
+
+    #[test]
+    fn a_time_byte_cannot_look_up_never_becomes_a_recap() {
+        for question in [
+            "what happened at 3pm",
+            "what happened at 3 PM?",
+            "cpu at 15:30",
+            "why was it slow at 3:05pm",
+            "what happened at 9",
+            "what happened yesterday",
+            "Which app used the most RAM this morning?",
+            "recap last week",
+            "gpu on Monday",
+        ] {
+            assert_eq!(parse(question), (Ask::Earlier, None), "{question}");
+        }
+        let reply = answer(Ask::Earlier, &Report::default(), None).text;
+        assert!(reply.contains("last hour") && reply.contains("Report"));
+        for question in [
+            "what happened",
+            "recap 30m",
+            "cpu at 90%",
+            "what happened in the last hour",
+        ] {
+            assert_ne!(parse(question).0, Ask::Earlier, "{question}");
+        }
+        assert!(!names_moment("fit 4 agents") && !names_moment("RAM ratio 16:9"));
     }
 
     #[test]

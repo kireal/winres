@@ -58,6 +58,9 @@ impl Processes {
                 let mut item = ProcessSample {
                     pid,
                     parent_pid: header.Reserved2.addr() as u32,
+                    // The non-interactive Windows service session is already
+                    // in this snapshot. No process handles or paths are needed.
+                    system_service: header.SessionId == 0,
                     name: name.unwrap_or_else(|| format!("Process {pid}")),
                     started: current.started,
                     memory: header.WorkingSetSize as u64,
@@ -250,6 +253,46 @@ impl Totals {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn real_child_is_attached_to_its_windows_parent_and_creation_time() {
+        use crate::{
+            process::{
+                self,
+                tree::{Forest, Task},
+            },
+            telemetry::Sample,
+        };
+        use std::{
+            os::windows::process::CommandExt,
+            process::{Command, Stdio},
+        };
+        // An idle shell with AutoRun disabled. Closing its input exits it.
+        let mut child = Command::new(crate::platform::system_dir().unwrap().join("cmd.exe"))
+            .args(["/D", "/Q"])
+            .creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut sampler = Processes::default();
+        let mut data = Sample::default();
+        data.host.processes = sampler.sample(1).0;
+        let pid = child.id();
+        child.stdin.take();
+        assert!(child.wait().unwrap().success());
+        let rows = process::take_rows(&mut data);
+        let tree = Forest::new(rows.iter().map(Task::from), false);
+        let node = tree.nodes.iter().find(|n| n.task.pid == pid).unwrap();
+        let parent = &tree.nodes[node.parent.unwrap()];
+        assert!(node.task.start_ticks >= parent.task.start_ticks && parent.task.start_ticks > 0);
+        assert_eq!(parent.task.pid, std::process::id());
+        assert!(node.task.name.eq_ignore_ascii_case("cmd.exe"));
+        if let Some(system) = rows.iter().find(|p| p.pid == 4) {
+            assert!(system.system_service);
+        }
+    }
 
     #[test]
     #[ignore = "requires a Windows build exposing the known 64-bit process extension"]

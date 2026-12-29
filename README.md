@@ -14,12 +14,14 @@ Open the EXE directly. No installer, administrator access or account is needed. 
 
 ## Try it
 
-- **Inspect a chart.** Hover to see a reading in a fixed spot beside the graph. Click the panel to compare a past sample with the current reading over 30 seconds to one hour. Hover over a meter above Power to check a thread’s load and estimated clock. Press `1` for the [full CPU grid](docs/CPU.png).
+- **Inspect a chart.** Hover to see a reading in a fixed spot beside the graph. Click the panel to compare a past sample with the current reading over 30 seconds to one hour. Hover over a meter above Power to check a thread’s load and estimated clock. Press `1` for the [full CPU grid](docs/CPU.png). In any detail view, **Top processes** ranks processes by that resource.
 - **Find a process.** Press `/`, type `cpu>2 ram>1g`, then click a heading to sort. Press `G` to group apps and helpers or `W` to compare CPU, GPU and combined power estimates.
+- **Follow a task.** Press `T` to open the [process tree](docs/Guide.md#follow-a-process-tree). Choose **Usage** to graph an app and its helpers or **Tasks** to see what each agent is running. Ask Byte `Which task uses the most RAM?` or open [Tasks now](docs/SwarmAnalytics.md#report-on-tasks) with `Ctrl+R`.
 - **Inspect containers.** Press `C` to see running Docker containers grouped by WSL distribution or the local Windows engine. Filter, sort and inspect CPU, memory, disk rates and task counts where available. [See the container view](docs/Guide.md#containers).
-- **Ask Byte.** Press `Ctrl+B` and try “What happened in the last 30 minutes?” or “Which apps are growing?” Open [App Patterns](docs/Guide.md#app-patterns) for rising RAM or CPU use, recurring bursts and heavy activity by process. Ask about a specific app with `CPU for example.exe` or `PID 1234`. On This PC, Byte uses local rules and up to an hour of history in memory. Closing WinRes clears this session.
+- **Ask Byte.** Press `Ctrl+B` and try “What happened in the last 30 minutes?” or “Which apps are growing?” Use the arrow beside a finding to inspect the named process. Open [App Patterns](docs/Guide.md#app-patterns) for rising RAM or CPU use, recurring bursts and heavy activity by process. Ask about a specific app with `CPU for example.exe` or `PID 1234`. On This PC, Byte uses local rules and up to an hour of history in memory. Quitting WinRes clears this session.
 - **Say hello.** Move across Byte’s desk, hover over the plant or mug, then click Byte for a wave. Click the speech bubble to return to automatic updates. In `F1`, **Byte reactions** works independently of **Smooth updates**.
 - **Tune the display.** Press `F1` to set the sampling interval, adjust motion or see license notices. `Space` pauses sampling.
+- **Keep recording in the background.** Click **X** or press `Ctrl+W` to hide WinRes. Click the notification icon or reopen the EXE to return. **Ctrl+Q** quits.
 
 **Hardware sensors.** The CPU panel shows temperature only when a reading is available. Press `F1` for sensor status or `4` for power sources. WinRes can read [optional HWiNFO sensors](docs/Guide.md#cpu-temperature-and-system-power). Whole-system watts require a supported meter or a discharging battery. **CPU + GPU** is a component subtotal. Process watts are estimates.
 
@@ -32,6 +34,10 @@ Press `Ctrl+K` and choose **Add Host** to monitor a Mac, Linux machine or Window
 ![Six simulated hosts sharing one Swarm dashboard with per-host readings, a CPU leaderboard and Byte’s capacity summary](docs/SwarmOverview.png)
 
 **WinRes starts with no saved hosts, recording off and the web viewer disabled.** Your regular charts and Byte’s local observations work without a database. To compare sessions, open **F1 → History** and choose **Load only** or **Load + processes**. Inspect the last hour, day or week with `Ctrl+R`.
+
+[Trace a task across machines](docs/Guide.md#tasks-across-machines) or compare workers from your own scheduler in [Fleets](docs/Guide.md#monitor-a-fleet). Send a complete JSON snapshot with `swarm sync`. Only fresh running workers count toward fleet totals.
+
+![A simulated Windows desktop with Byte identifying the busiest task and grouping work by agent](docs/Tasks.png)
 
 - [Swarm setup](docs/Guide.md#swarm) covers connection behavior and supported collectors.
 - [Swarm reports and the agent board](docs/SwarmAnalytics.md) show how to replay a spike, compare capacity and track jobs.

@@ -1,12 +1,15 @@
+mod activity;
 mod agents;
 mod byte;
 mod chart;
 mod containers;
 mod dashboard;
 mod detail;
+mod fleets;
 mod format;
 mod glyph;
 mod preferences;
+mod reader;
 mod report;
 use preferences::Preferences;
 mod settings;
@@ -16,6 +19,8 @@ mod table;
 mod tabs;
 #[cfg(test)]
 mod tests;
+mod tray;
+mod tree;
 mod web;
 
 use crate::{
@@ -54,6 +59,8 @@ enum Dialog {
     Swarm,
     Report,
     Agents,
+    Fleets,
+    Tree,
     Recording,
     Viewer,
     Machine(usize),
@@ -80,7 +87,10 @@ struct Capture {
 }
 
 fn saves_view_preferences(view: &str) -> bool {
-    !matches!(view, "byte" | "patterns" | "dashboard" | "groups")
+    !matches!(
+        view,
+        "byte" | "patterns" | "swarm-byte" | "dashboard" | "groups"
+    )
 }
 
 pub struct App {
@@ -111,7 +121,12 @@ pub struct App {
     table: Table,
     swarm: swarm::View,
     report: report::State,
+    task_feed: Option<tree::Panel>,
     agents: Option<agents::Board>,
+    fleets: Option<fleets::Panel>,
+    tree: Option<tree::Panel>,
+    local_tree: Option<tree::Panel>,
+    card_tree: Option<tree::Panel>,
     containers: containers::View,
     container_feed: crate::containers::Monitor,
     wsl_running: bool,
@@ -120,6 +135,7 @@ pub struct App {
     logo: TextureHandle,
     panorama: TextureHandle,
     capture: Option<Capture>,
+    hide_requested: bool,
 }
 
 impl App {
@@ -155,7 +171,8 @@ impl App {
         table.expanded = options.view == "processes";
         table.pane = match options.view.as_str() {
             "containers" => Pane::Containers,
-            "swarm" | "swarm-settings" | "swarm-overview" => Pane::Swarm,
+            "swarm" | "swarm-settings" | "swarm-overview" | "swarm-tree" | "swarm-groups"
+            | "swarm-tasks" | "swarm-usage" | "swarm-byte" => Pane::Swarm,
             _ => Pane::Processes,
         };
         table.sort = prefs.sort;
@@ -167,8 +184,9 @@ impl App {
             "history" => Some(Dialog::Recording),
             "report" => Some(Dialog::Report),
             "agents" => Some(Dialog::Agents),
+            "fleets" | "fleet-tree" | "fleet-launchers" | "fleet-tasks" => Some(Dialog::Fleets),
             "viewer" => Some(Dialog::Viewer),
-            "byte" | "patterns" if options.size[0] < 1300.0 => Some(Dialog::Guide),
+            "byte" | "patterns" | "swarm-byte" if options.size[0] < 1300.0 => Some(Dialog::Guide),
             name => Instrument::ALL
                 .iter()
                 .find(|i| {
@@ -184,7 +202,7 @@ impl App {
         };
         let mut byte = byte::Byte::new(
             ctx,
-            matches!(options.view.as_str(), "byte" | "patterns")
+            matches!(options.view.as_str(), "byte" | "patterns" | "swarm-byte")
                 || (!matches!(options.view.as_str(), "dashboard" | "groups") && prefs.byte),
             prefs.lookback,
         );
@@ -236,13 +254,43 @@ impl App {
             icons: IconCache::new(ctx),
             table,
             report: report::State::default(),
+            task_feed: None,
             agents: None,
+            fleets: match options.view.as_str() {
+                "fleet-tasks" => Some(fleets::Panel::tasks()),
+                "fleet-tree" | "fleet-launchers" => {
+                    Some(fleets::Panel::with_trees(options.view == "fleet-launchers"))
+                }
+                _ => None,
+            },
+            tree: None,
+            local_tree: match options.view.as_str() {
+                "usage" => Some(tree::Panel::usage()),
+                "tasks" => Some(tree::Panel::tasks()),
+                "tree" => Some(tree::Panel::default()),
+                _ => None,
+            },
+            card_tree: match options.view.as_str() {
+                "swarm-tree" => Some(tree::Panel::top()),
+                "swarm-groups" => Some(tree::Panel::launchers()),
+                "swarm-usage" | "swarm-byte" => Some(tree::Panel::usage()),
+                "swarm-tasks" => Some(tree::Panel::tasks()),
+                _ => None,
+            },
             swarm: {
                 let mut view = swarm::View::new(options.snapshot.is_none());
                 view.sink = recorder.sink.clone();
                 view.background = prefs.background_swarm;
                 view.local_containers = prefs.local_containers;
-                if options.view == "swarm-overview" {
+                if matches!(
+                    options.view.as_str(),
+                    "swarm-overview"
+                        | "swarm-tree"
+                        | "swarm-groups"
+                        | "swarm-tasks"
+                        | "swarm-usage"
+                        | "swarm-byte"
+                ) {
                     view.enter_combined(Pane::Processes);
                 }
                 view
@@ -255,6 +303,7 @@ impl App {
             dialog,
             logo: load("WinRes", [96, 96], LOGO),
             panorama: load("Night shift", [480, 40], SKYLINE),
+            hide_requested: false,
             capture: options.snapshot.map(|path| Capture {
                 deadline: Instant::now() + options.after,
                 destination: Some(path),
@@ -273,6 +322,28 @@ impl App {
         }
     }
 
+    fn save_display(&mut self) {
+        let Some(old) = &self.preferences else {
+            return;
+        };
+        let prefs = Preferences {
+            millis: self.schedule.millis,
+            history: self.window,
+            sensors: self.schedule.gpu_sensors,
+            motion: self.motion_override,
+            byte_reactions: self.reactions_override,
+            byte: self.byte.enabled,
+            lookback: self.byte.window,
+            grouped: self.table.grouped,
+            topmost: self.topmost,
+            sort: self.table.sort,
+            ..old.clone()
+        };
+        // Compare the next save with what is on disk, not with the launch.
+        if prefs.save_display(old) {
+            self.preferences = Some(prefs);
+        }
+    }
     fn toggle_pause(&mut self) {
         self.schedule.paused = !self.schedule.paused;
         if !self.schedule.paused {
@@ -301,12 +372,69 @@ impl App {
             (self.table.pane == Pane::Swarm && self.swarm.combined()).then_some(&self.swarm),
             self.private,
         );
-        self.byte.draw(
+        let combined = self.table.pane == Pane::Swarm && self.swarm.combined();
+        let context = if combined {
+            self.card_tree.is_some()
+        } else {
+            self.local_tree.is_some()
+        };
+        let visible = self.dialog.is_none() || self.dialog == Some(Dialog::Guide);
+        self.byte.task_context(context && visible);
+        if self.byte.wants_tasks() {
+            let data = self.task_snapshot(ui.ctx(), combined);
+            self.byte.supply_tasks(data);
+        }
+        let hide = self.byte.draw(
             ui,
             area,
             self.byte_reactions && !self.private,
             self.schedule.paused,
-        )
+        );
+        if self.byte.open_report() {
+            self.report.open_tasks();
+            self.dialog = Some(Dialog::Report);
+        }
+        if let Some(lead) = self.byte.take_lead() {
+            self.follow(lead);
+        }
+        hide
+    }
+    fn follow(&mut self, lead: byte::Lead) {
+        let id = match &lead {
+            byte::Lead::Process(pid, started) => Some(Identity::Process(*pid, *started)),
+            byte::Lead::Name(name) => self.table.single(name),
+        };
+        if let Some(id) = id {
+            self.dialog = Some(Dialog::Process(id));
+        } else if let byte::Lead::Name(name) = lead {
+            // Several instances share this name, or the last one has exited.
+            self.show_processes();
+            self.table.search(name);
+        }
+    }
+    /// Bring the local process list into view from a sheet or another pane.
+    fn show_processes(&mut self) {
+        if self.swarm.combined() {
+            self.set_dashboard(false);
+        }
+        self.table.pane = Pane::Processes;
+        self.local_tree = None;
+        self.dialog = None;
+    }
+    fn rank_processes(&mut self, kind: Instrument) {
+        use crate::process::Column;
+        let disk = &self.sample.host.disk;
+        let column = match kind {
+            Instrument::Cpu => Column::Cpu,
+            Instrument::Gpu => Column::Gpu,
+            Instrument::Memory => Column::Ram,
+            Instrument::Power => Column::Power,
+            Instrument::Network => Column::Net,
+            Instrument::Disk if disk.write_bps > disk.read_bps => Column::Write,
+            Instrument::Disk => Column::Read,
+        };
+        self.show_processes();
+        self.table.rank(column);
     }
     fn toggle_byte(&mut self, ctx: &egui::Context) {
         if ctx.content_rect().width() < 1300.0 || self.table.expanded {
@@ -319,12 +447,40 @@ impl App {
         match self.table.pane {
             Pane::Swarm => self.swarm.focus(),
             Pane::Containers => self.containers.focus(),
+            Pane::Processes if self.local_tree.is_some() => {
+                self.local_tree.as_mut().unwrap().focus_search()
+            }
             Pane::Processes => self.table.focus(),
         }
     }
+    fn modal_tree_mut(&mut self) -> Option<&mut tree::Panel> {
+        match self.dialog {
+            Some(Dialog::Tree) => self.tree.as_mut(),
+            Some(Dialog::Fleets) => self.fleets.as_mut().and_then(|p| p.trees.as_mut()),
+            _ => None,
+        }
+    }
+    fn hide_window(&mut self, ctx: &egui::Context) {
+        if self.capture.is_none() {
+            self.hide_requested = true;
+            ctx.request_repaint();
+        }
+    }
+
     fn keyboard(&mut self, ctx: &egui::Context) {
+        if self.capture.is_none() {
+            if ctx.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::Q)) {
+                ctx.send_viewport_cmd(ViewportCommand::Close);
+                return;
+            }
+            if ctx.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::W)) {
+                self.hide_window(ctx);
+                return;
+            }
+        }
         if ctx.memory(|m| {
             swarm::typing(m)
+                || tree::typing(m)
                 || m.has_focus(table::search_id())
                 || m.has_focus(containers::search_id())
                 || m.had_focus_last_frame(containers::search_id())
@@ -332,6 +488,9 @@ impl App {
                 || m.had_focus_last_frame(byte::input_id())
                 || m.had_focus_last_frame(table::search_id())
         }) {
+            return;
+        }
+        if Popup::is_any_open(ctx) {
             return;
         }
         let shortcut = |key| ctx.input_mut(|i| i.consume_key(Modifiers::CTRL, key));
@@ -364,7 +523,28 @@ impl App {
             }
         }
         let key = |k| ctx.input_mut(|i| i.consume_key(Modifiers::NONE, k));
+        let search = || {
+            let hit = key(Key::Slash)
+                || ctx.input_mut(|i| {
+                    i.consume_key(Modifiers::COMMAND, Key::F)
+                        || i.consume_key(Modifiers::CTRL, Key::F)
+                });
+            if hit {
+                ctx.input_mut(|i| i.events.retain(|e| !matches!(e,Event::Text(t) if t=="/")));
+            }
+            hit
+        };
         if self.dialog.is_some() {
+            let tree = self.modal_tree_mut();
+            if let Some(tree) = tree {
+                if key(Key::G) {
+                    tree.toggle_grouping();
+                } else if search() {
+                    tree.focus_search();
+                } else if ctx.input(|i| i.key_pressed(Key::Escape)) && tree.back() {
+                    key(Key::Escape);
+                }
+            }
             if self.dialog == Some(Dialog::Guide) && key(Key::B) {
                 self.dialog = None;
             }
@@ -394,17 +574,31 @@ impl App {
                 Pane::Swarm
             };
         }
-        if self.table.pane == Pane::Processes && key(Key::G) {
-            self.table.toggle_grouping();
+        if key(Key::G) {
+            if let Some(tree) = self.local_tree.as_mut().or(self.card_tree.as_mut()) {
+                tree.toggle_grouping();
+            } else if self.table.pane == Pane::Swarm
+                && self.swarm.combined()
+                && !self.table.expanded
+            {
+                self.card_tree = Some(tree::Panel::tasks());
+            } else if self.table.pane == Pane::Processes {
+                self.table.toggle_grouping();
+            }
         }
-        if self.table.pane == Pane::Processes && key(Key::W) {
+        if self.table.pane != Pane::Containers && key(Key::T) {
+            self.toggle_tree();
+            return;
+        }
+        if self.table.pane == Pane::Processes && self.local_tree.is_none() && key(Key::W) {
             self.table.cycle_power();
         }
         for (k, reverse) in [(Key::S, false), (Key::R, true)] {
             if key(k) {
                 match self.table.pane {
                     Pane::Containers => self.containers.cycle_sort(reverse),
-                    Pane::Processes => self.table.cycle_sort(reverse),
+                    Pane::Processes if self.local_tree.is_none() => self.table.cycle_sort(reverse),
+                    Pane::Processes => (),
                     Pane::Swarm => self.swarm.cycle_sort(reverse),
                 }
             }
@@ -419,12 +613,11 @@ impl App {
             let full = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
             ctx.send_viewport_cmd(ViewportCommand::Fullscreen(!full));
         }
-        if key(Key::Slash) || ctx.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::F)) {
-            ctx.input_mut(|i| i.events.retain(|e| !matches!(e,Event::Text(t) if t=="/")));
+        if search() {
             self.focus_filter();
         }
         for (k, step) in [(Key::ArrowUp, -1), (Key::ArrowDown, 1)] {
-            if focus_free && key(k) {
+            if self.local_tree.is_none() && focus_free && key(k) {
                 match self.table.pane {
                     Pane::Containers => self.containers.navigate(step),
                     Pane::Processes => self.table.navigate(step),
@@ -432,7 +625,7 @@ impl App {
                 }
             }
         }
-        if focus_free && key(Key::Enter) {
+        if self.local_tree.is_none() && focus_free && key(Key::Enter) {
             if self.table.pane == Pane::Swarm {
                 if let Some(idx) = self.swarm.selection() {
                     self.dialog = Some(Dialog::Machine(idx));
@@ -447,6 +640,17 @@ impl App {
             }
         }
         if key(Key::Escape) {
+            let active = match self.table.pane {
+                Pane::Swarm => self.card_tree.as_mut(),
+                Pane::Processes => self.local_tree.as_mut(),
+                _ => None,
+            };
+            if active.is_some_and(tree::Panel::back) {
+                return;
+            }
+            if self.local_tree.take().is_some() || self.card_tree.take().is_some() {
+                return;
+            }
             if self.table.pane == Pane::Swarm && self.swarm.clear_filter() {
                 return;
             }
@@ -507,6 +711,29 @@ impl App {
             self.schedule.millis,
             detail,
         );
+        let byte_open =
+            self.byte_docked(ctx) && self.dialog.is_none() || self.dialog == Some(Dialog::Guide);
+        if !byte_open {
+            self.byte.clear_tasks();
+        }
+        let byte = byte_open && self.byte.wants_tasks() && self.swarm.combined();
+        let reporting = self.dialog == Some(Dialog::Report) && self.report.tasks_live();
+        if !reporting && !self.byte.wants_tasks() {
+            self.task_feed = None;
+        }
+        let card = self.card_tree.is_some()
+            && (dashboard || self.dialog == Some(Dialog::Guide))
+            && self.swarm.combined()
+            || byte
+            || reporting;
+        let reading_trees = (self.dialog == Some(Dialog::Tree) || card)
+            && self.table.pane == Pane::Swarm
+            && self.capture.is_none()
+            && ctx.input(|i| i.viewport().visible() != Some(false));
+        // An expanded aggregate excludes nested guests just like its card.
+        let aggregate = card || self.tree.as_ref().is_some_and(tree::Panel::is_tasks);
+        self.swarm
+            .sync_trees(reading_trees, aggregate, self.tree.as_ref());
         let inspecting = match self.dialog {
             Some(Dialog::Machine(index)) if visible => Some(index),
             _ => None,
@@ -670,7 +897,10 @@ impl App {
             }
             left(p, l + 22., y, label, sans(13.), tint);
             if response.on_hover_text(hint).clicked() && (!selected || self.table.expanded) {
-                ui.ctx().memory_mut(swarm::surrender);
+                ui.ctx().memory_mut(|m| {
+                    swarm::surrender(m);
+                    tree::surrender(m);
+                });
                 self.set_dashboard(i == 1);
             }
         }
@@ -684,7 +914,10 @@ impl App {
         for (i, (icon, hint)) in [
             (Glyph::Minimize, "Minimize"),
             (max_icon, if maxed { "Restore" } else { "Maximize" }),
-            (Glyph::Close, "Close"),
+            (
+                Glyph::Close,
+                "Hide in notification area  [Ctrl+W]  ·  Quit  [Ctrl+Q]",
+            ),
         ]
         .into_iter()
         .enumerate()
@@ -704,11 +937,11 @@ impl App {
             }
             icon.paint(p, cell.center(), 12.0, if hovered { BRIGHT } else { MUTED });
             if response.on_hover_text(hint).clicked() {
-                ctx.send_viewport_cmd(match i {
-                    0 => ViewportCommand::Minimized(true),
-                    1 => ViewportCommand::Maximized(!maxed),
-                    _ => ViewportCommand::Close,
-                });
+                match i {
+                    0 => ctx.send_viewport_cmd(ViewportCommand::Minimized(true)),
+                    1 => ctx.send_viewport_cmd(ViewportCommand::Maximized(!maxed)),
+                    _ => self.hide_window(ctx),
+                }
             }
         }
         let x = native_left - 14.0;
@@ -906,7 +1139,13 @@ impl App {
                 let keybox = rect(x, y - 10.0, if key.len() > 1 { 49.0 } else { 21.0 }, 20.0);
                 field(p, keybox, EDGE, RAISED);
                 center(p, keybox.center().x, y, key, mono(11.5), INK);
-                let end = left(p, keybox.right() + 6.0, y, label, sans(12.5), MUTED).right();
+                left(p, keybox.right() + 6., y, label, sans(12.5), MUTED);
+                let end = keybox.right()
+                    + match key {
+                        "Space" => 57.,
+                        "/" => 39.,
+                        _ => 51.,
+                    };
                 if click(ui, rect(x, y - 13.0, end - x, 26.0), ("shortcut", key)).clicked() {
                     match key {
                         "Space" => self.toggle_pause(),
@@ -984,6 +1223,13 @@ impl App {
         // the initial read here so the PNG never contains a loading screen.
         let ready = match self.dialog {
             Some(Dialog::Report) => self.report.snapshot_ready(ctx, self.private),
+            _ if self.local_tree.is_some() || self.card_tree.is_some() => {
+                !self.table.stale && self.table.revision > 0
+            }
+            Some(Dialog::Fleets) => self
+                .fleets
+                .get_or_insert_default()
+                .snapshot_ready(ctx, self.private),
             Some(Dialog::Agents) => self
                 .agents
                 .get_or_insert_default()
@@ -1038,25 +1284,17 @@ impl eframe::App for App {
         self.control = None;
         self.swarm.stop();
         self.recorder.stop();
-        let Some(old) = self.preferences.take() else {
-            return;
-        };
-        let prefs = Preferences {
-            millis: self.schedule.millis,
-            history: self.window,
-            sensors: self.schedule.gpu_sensors,
-            motion: self.motion_override,
-            byte_reactions: self.reactions_override,
-            byte: self.byte.enabled,
-            lookback: self.byte.window,
-            grouped: self.table.grouped,
-            topmost: self.topmost,
-            sort: self.table.sort,
-            ..old.clone()
-        };
-        prefs.save_display(&old);
+        self.save_display();
     }
-    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        // The title bar and Ctrl+W hide the monitor. Leave WM_CLOSE alone
+        // so Alt+F4, taskbar Quit and shutdown can always end the session.
+        if std::mem::take(&mut self.hide_requested) && self.capture.is_none() {
+            self.save_display();
+            if !tray::hide(frame) {
+                ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
+            }
+        }
         // Logic runs even when covered. A pending egui screenshot requests
         // its own paint, so submit it once the requested view is ready.
         self.screenshot(ctx);
@@ -1065,7 +1303,7 @@ impl eframe::App for App {
             .as_ref()
             .and_then(crate::control::Control::take)
         {
-            pending.handle(|request| self.handle_command(ctx, request));
+            pending.handle(|request| self.handle_command(ctx, frame, request));
         }
         if self.swarm.reload_if_changed(ctx)
             && matches!(self.dialog, Some(Dialog::Machine(i)) if i > 0)
@@ -1164,9 +1402,13 @@ impl eframe::App for App {
         self.keyboard(&ctx);
         self.transition = self.transition(&ctx);
         fill(ui.painter(), r, BASE);
-        // Explicit report exports contain only the requested archive or
-        // board. Do not include the live process table behind the sheet.
-        if self.capture.is_some() && matches!(self.dialog, Some(Dialog::Report | Dialog::Agents)) {
+        // Export only the requested sheet. Keep the live process table out of the PNG.
+        if self.capture.is_some()
+            && matches!(
+                self.dialog,
+                Some(Dialog::Report | Dialog::Agents | Dialog::Fleets | Dialog::Tree)
+            )
+        {
             self.dialogs(&ctx);
             return;
         }
@@ -1201,21 +1443,14 @@ impl eframe::App for App {
             let bottom_h = (r.height() * 0.173).clamp(130.0, 224.0).round();
             let panels = body.with_max_y(body.top() + top_h + bottom_h + gap);
             if self.table.pane == Pane::Swarm && self.swarm.combined() {
-                if let Some(idx) =
+                let area =
                     self.swarm
-                        .overview(ui, panels, gap, self.window, self.transition)
-                {
-                    self.dialog = Some(Dialog::Machine(idx));
-                }
+                        .overview_graphs(ui, panels, gap, self.window, self.transition);
+                self.swarm_processes(ui, area);
             } else if let Some(which) = self.dashboard().show(ui, panels, top_h, gap) {
                 self.dialog = Some(Dialog::Instrument(which));
             }
             body.set_top(panels.bottom() + gap);
-        }
-        if let Some(side) = dock
-            && self.draw_byte(ui, side)
-        {
-            self.byte.enabled = false;
         }
         match self.table.pane {
             Pane::Containers => {
@@ -1227,11 +1462,7 @@ impl eframe::App for App {
                     self.container_feed.loading(),
                 )
             }
-            Pane::Processes => {
-                if let Some(row) = self.table.show(ui, body, &mut self.icons) {
-                    self.dialog = Some(Dialog::Process(row));
-                }
-            }
+            Pane::Processes => self.processes(ui, body),
             Pane::Swarm => {
                 let (color, status) = self.status(&ctx);
                 let local = (status, color);
@@ -1239,14 +1470,27 @@ impl eframe::App for App {
                     .swarm
                     .show(ui, body, &mut self.table.expanded, local, &self.history)
                 {
-                    swarm::Action::Pane(pane) => self.table.pane = pane,
+                    swarm::Action::Pane(pane) => {
+                        if pane == Pane::Processes {
+                            self.local_tree =
+                                self.card_tree.as_ref().map(|panel| panel.for_scope(false));
+                        }
+                        self.table.pane = pane;
+                    }
                     swarm::Action::Manage => self.dialog = Some(Dialog::Swarm),
                     swarm::Action::Report => self.dialog = Some(Dialog::Report),
                     swarm::Action::Agents => self.dialog = Some(Dialog::Agents),
+                    swarm::Action::Fleets => self.dialog = Some(Dialog::Fleets),
+                    swarm::Action::Trees => self.dialog = Some(Dialog::Tree),
                     swarm::Action::Inspect(idx) => self.dialog = Some(Dialog::Machine(idx)),
                     swarm::Action::None => (),
                 }
             }
+        }
+        if let Some(side) = dock
+            && self.draw_byte(ui, side)
+        {
+            self.byte.enabled = false;
         }
         self.footer(
             ui,
@@ -1264,6 +1508,19 @@ impl eframe::App for App {
         self.dialogs(&ctx);
         if self.dialog != Some(Dialog::Report) {
             self.report.dismiss();
+        }
+        self.track_report_task(self.report.tracked_task());
+        if self.dialog != Some(Dialog::Fleets) {
+            self.fleets = None;
+        }
+        if self.table.pane != Pane::Processes {
+            self.local_tree = None;
+        }
+        if self.table.pane != Pane::Swarm || !self.swarm.combined() || self.table.expanded {
+            self.card_tree = None;
+        }
+        if self.dialog != Some(Dialog::Tree) {
+            self.close_tree();
         }
         if self.dialog != Some(Dialog::Agents) {
             self.agents = None;
@@ -1292,7 +1549,7 @@ fn display_scale(size: Vec2) -> f32 {
     ((target * 8.0 + 0.01).floor() / 8.0).clamp(0.625, 2.5)
 }
 
-/// Keep visual review exports free of local process and adapter identities.
+/// Keep visual review exports free of local process and device identities.
 /// These aliases affect only captures explicitly requested with --private.
 fn anonymize(data: &mut Sample) {
     data.host.cpu_name = "Desktop processor".into();
@@ -1322,6 +1579,12 @@ fn anonymize(data: &mut Sample) {
     // Use one anonymous label per group so a private grouped capture
     // preserves the member counts and sums of the original snapshot.
     let mut applications = std::collections::HashMap::new();
+    let parents = tree::masked_parents(
+        data.host
+            .processes
+            .iter()
+            .map(|p| (p.pid, p.parent_pid, p.started)),
+    );
     for (i, item) in data.host.processes.iter_mut().enumerate() {
         let label = item
             .application
@@ -1337,8 +1600,8 @@ fn anonymize(data: &mut Sample) {
         );
         item.name = format!("Process {:03}", i + 1);
         item.pid = i as u32 + 100;
-        item.parent_pid = 0;
-        item.started = 0;
+        item.parent_pid = parents[i];
+        item.started = 1;
     }
     for (i, n) in data.host.network.interfaces.iter_mut().enumerate() {
         n.name = format!("Adapter {}", i + 1);

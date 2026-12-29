@@ -2,7 +2,7 @@
 //! is a single validated argument after --. No local shell and no user input
 //! in the command sent to the remote host.
 use super::{
-    Failure, Query, Ranking, Reading,
+    Failure, Query, Ranking, Reading, TreeReply,
     config::{Host, Source},
     protocol::{Decoder, split_frame},
 };
@@ -23,7 +23,7 @@ const REMOTE: &str = concat!(
     "' '",
     include_str!("../../assets/swarm.b64"),
     "' '",
-    include_str!("collect-linux.awk"),
+    include_str!(concat!(env!("OUT_DIR"), "/collect-linux.awk")),
     "'"
 );
 // A WSL SSH session normally reports its guest Linux counters. Only
@@ -38,6 +38,7 @@ const WINDOWS: &str = concat!(
 const READY_TIMEOUT: Duration = Duration::from_secs(45);
 const SAMPLE_TIMEOUT: Duration = Duration::from_secs(11);
 const MAX_LINE: usize = 1024;
+const MAX_TREE_LINE: usize = MAX_LINE + super::protocol::TREE_LIMIT * 144;
 const MAX_BANNER: usize = 8192;
 const MAX_ERROR: usize = 4096;
 
@@ -160,6 +161,7 @@ pub(super) struct Session {
     anchor: Option<Instant>,
     outstanding: Option<(Instant, Query)>,
     ranking: Option<Ranking>,
+    tree: Option<TreeReply>,
     archive: Option<std::sync::Arc<[super::TopProcess]>>,
     last_digest: Option<Instant>,
     last_table: Option<Instant>,
@@ -194,6 +196,7 @@ impl Session {
             anchor: None,
             outstanding: None,
             ranking: None,
+            tree: None,
             archive: None,
             last_digest: None,
             last_table: None,
@@ -230,6 +233,9 @@ impl Session {
     pub fn take_ranking(&mut self) -> Option<Ranking> {
         self.ranking.take()
     }
+    pub fn take_tree(&mut self) -> Option<TreeReply> {
+        self.tree.take()
+    }
     pub fn take_digest(&mut self) -> Option<std::sync::Arc<[super::TopProcess]>> {
         self.archive.take()
     }
@@ -250,6 +256,9 @@ impl Session {
             {
                 Duration::from_millis(100)
             }
+            (_, Some((_, query))) if query.tree.is_some() && !self.line.is_empty() => {
+                Duration::from_millis(10)
+            }
             (_, Some(_)) => Duration::from_millis(20),
             (Some(at), None) => (at + self.query.period).saturating_duration_since(now),
         }
@@ -261,12 +270,13 @@ impl Session {
             let mut request = self.query;
             // At fast chart rates, keep the last visible ranking between
             // process scans. Use the same scan for the archive if it is due.
-            let visible = request.detail.is_some();
+            let visible = request.detail.is_some() || request.tree.is_some();
             let scan_due = self
                 .last_table
                 .is_none_or(|at| now.saturating_duration_since(at) >= Duration::from_millis(1900));
             if !scan_due {
                 request.detail = None;
+                request.tree = None;
             }
             request.archive &= (!visible || scan_due)
                 && self.last_digest.is_none_or(|prior| {
@@ -275,7 +285,10 @@ impl Session {
             if request.archive {
                 self.last_digest = Some(now);
             }
-            let byte = if request.detail.is_some() || request.archive {
+            let byte = if request.tree.is_some() {
+                self.last_table = Some(now);
+                b'p'
+            } else if request.detail.is_some() || request.archive {
                 self.last_table = Some(now);
                 // 'h' keeps numeric CPU baselines across light requests.
                 if !visible || self.query.period < Duration::from_secs(2) || self.query.archive {
@@ -342,6 +355,23 @@ impl Session {
             text
         };
         let text = text.trim_end_matches('\r');
+        let (text, extension) = if query.tree.is_some() {
+            text.split_once("|P1")
+                .map_or((text, None), |(frame, tree)| (frame, Some(tree)))
+        } else {
+            (text, None)
+        };
+        // A malformed extended suffix may lack its marker. Keep the
+        // normal cap on the core line without dropping healthy counters.
+        let (text, extension) = if text.len() > MAX_LINE {
+            let core = text.split('|').next().unwrap_or_default();
+            if query.tree.is_none() || core.len() > MAX_LINE {
+                return Err(Failure::Format);
+            }
+            (core, None)
+        } else {
+            (text, extension)
+        };
         // The ranking is optional. Bad or unsolicited task data can never
         // make healthy host measurements disappear.
         let (aggregate, tasks) = split_frame(text, query.detail.is_some() || query.archive)
@@ -355,6 +385,13 @@ impl Session {
             .is_some_and(|(at, _)| now.saturating_duration_since(at) >= Duration::from_secs(2));
         let prior = self.received.replace(now);
         let row = if delayed { None } else { row };
+        self.tree = query.tree.filter(|_| row.is_some()).map(|generation| {
+            let result = extension
+                .ok_or(())
+                .and_then(super::protocol::tree)
+                .map(std::sync::Arc::new);
+            (generation, result)
+        });
         if row.is_some() && (query.detail.is_some() || query.archive) {
             let tasks: std::sync::Arc<[_]> = tasks.into();
             self.ranking = query.detail.map(|id| (id, tasks.clone()));
@@ -397,20 +434,42 @@ impl Session {
             }
             return Err(classify(&self.errors, status.code()));
         }
-        let mut buf = [0; 2048];
-        let n = read_pipe(self.child.stdout.as_mut().unwrap(), &mut buf)
-            .map_err(|_| Failure::Client)?;
+        // Drain a large tree in bounded chunks. Waiting one poll per 2 KiB
+        // would turn a healthy host with many workers into a delayed sample.
+        let mut buf = [0; 16 * 1024];
         let mut row = None;
-        for b in &buf[..n] {
-            if *b == b'\n' {
+        loop {
+            let n = read_pipe(self.child.stdout.as_mut().unwrap(), &mut buf)
+                .map_err(|_| Failure::Client)?;
+            if n == 0 {
+                break;
+            }
+            let mut chunk = &buf[..n];
+            while !chunk.is_empty() {
+                let limit = if self.outstanding.is_some_and(|(_, q)| q.tree.is_some()) {
+                    MAX_TREE_LINE
+                } else {
+                    MAX_LINE
+                };
+                let end = chunk
+                    .iter()
+                    .position(|&c| c == b'\n')
+                    .unwrap_or(chunk.len());
+                if self.line.len() + end > limit {
+                    return Err(Failure::Format);
+                }
+                self.line.extend_from_slice(&chunk[..end]);
+                if end == chunk.len() {
+                    break;
+                }
                 if row.is_some() {
                     return Err(Failure::Format);
                 }
                 row = self.handle_line(now)?;
-            } else if self.line.len() < MAX_LINE {
-                self.line.push(*b);
-            } else {
-                return Err(Failure::Format);
+                chunk = &chunk[end + 1..];
+            }
+            if row.is_some() || self.outstanding.is_none() {
+                break;
             }
         }
         match self.received {
@@ -583,6 +642,128 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "Exercise both full collectors with WINRES_TEST_WSL_DISTRO already running"]
+    fn live_wsl_process_trees() {
+        let Ok(distro) = std::env::var("WINRES_TEST_WSL_DISTRO") else {
+            return;
+        };
+        let wsl = crate::platform::system_dir().unwrap().join("wsl.exe");
+        let running = Command::new(&wsl)
+            .creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW)
+            .args(["--list", "--running", "--quiet"])
+            .output()
+            .unwrap();
+        let names = String::from_utf16_lossy(
+            &running
+                .stdout
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|&b| u16::from_le_bytes(b))
+                .collect::<Vec<_>>(),
+        );
+        assert!(
+            running.status.success()
+                && !distro.is_empty()
+                && names
+                    .trim_start_matches('\u{feff}')
+                    .lines()
+                    .any(|d| d.trim() == distro),
+            "select an already running WSL distribution"
+        );
+        for (script, source) in [(REMOTE, Source::Auto), (WINDOWS, Source::WindowsWsl)] {
+            let mut cmd = Command::new(&wsl);
+            cmd.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW)
+                .args([
+                    "-d",
+                    &distro,
+                    "--exec",
+                    "/bin/sh",
+                    "-c",
+                    &login_line(script),
+                ]);
+            let mut stream = Session::start(cmd).unwrap();
+            stream.source = source;
+            stream.configure(Query {
+                period: Duration::from_secs(1),
+                tree: Some(11),
+                detail: Some(4),
+                archive: false,
+            });
+            let deadline = Instant::now() + Duration::from_secs(35);
+            let mut trees = 0;
+            while trees < 2 {
+                let now = Instant::now();
+                assert!(
+                    now < deadline,
+                    "missing complete process tree for {source:?}"
+                );
+                if let Some(reading) = stream.poll(now).unwrap()
+                    && let Some((generation, tree)) = stream.take_tree()
+                {
+                    let tree = tree.expect("published collector must supply a valid tree");
+                    assert_eq!(generation, 11);
+                    assert!(tree.nodes.iter().any(|n| n.parent.is_some()));
+                    assert!(reading.memory.is_some() && reading.capacity.is_some());
+                    if trees > 0 {
+                        assert!(tree.nodes.iter().any(|n| n.task.cpu_pct.is_some()));
+                        assert!(!stream.take_ranking().unwrap().1.is_empty());
+                    }
+                    assert!(stream.take_digest().is_none());
+                    println!(
+                        "{:?} tree, {} tasks, {:?} CPUs",
+                        reading.platform,
+                        tree.nodes.len(),
+                        reading.capacity
+                    );
+                    trees += 1;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            stream.configure(Query::default());
+            stream.child.stdin.take();
+            assert!(stream.child.wait().unwrap().success());
+        }
+    }
+
+    #[test]
+    fn large_tree_arrives_in_chunks_only_on_an_explicit_request() {
+        let mut cmd = test_shell();
+        cmd.arg("-c").arg(
+            r#"printf 'LR1 0 100 60 10 20 0B 0B 0B 0B\n'
+            test "$(dd bs=1 count=1 2>/dev/null)" = p || exit 1
+            printf 'LR1 1 101 90 10 20 4K 0B 0B 8K|10,4,100,python|P1+|1,0,20,-,90,claude'
+            awk 'BEGIN {for(i=2;i<=4096;i++) printf "|%d,1,25,0,100,python",i; print ""}'
+            read line"#,
+        );
+        let mut session = Session::start(cmd).unwrap();
+        session.configure(Query {
+            period: Duration::from_secs(1),
+            detail: Some(3),
+            archive: true,
+            tree: Some(4),
+        });
+        let end = Instant::now() + Duration::from_secs(4);
+        loop {
+            if let Some(row) = session.poll(Instant::now()).unwrap() {
+                assert_eq!(row.cpu, Some(10.));
+                let (generation, forest) = session.take_tree().unwrap();
+                assert_eq!(generation, 4);
+                let forest = forest.unwrap();
+                assert!(forest.partial);
+                assert_eq!(forest.nodes[0].totals.count, 4096);
+                assert_eq!(session.take_ranking().unwrap().1.len(), 1);
+                let digest = session.take_digest().unwrap();
+                assert_eq!(digest.len(), 1);
+                assert_eq!(digest[0].name, "python");
+                break;
+            }
+            assert!(Instant::now() < end);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[test]
     fn real_pipes_accept_a_banner_fragmented_frames_and_one_byte_requests() {
         let mut cmd = test_shell();
         cmd.arg("-c").arg(
@@ -701,6 +882,69 @@ mod requests {
         Session::start(cmd).unwrap()
     }
     #[test]
+    fn an_incomplete_tree_backs_off_instead_of_waking_every_host_at_100_hz() {
+        let mut session = fixture();
+        let now = Instant::now();
+        session.anchor = Some(now);
+        let mut query = session.query;
+        query.tree = Some(1);
+        session.outstanding = Some((now, query));
+        session.line.extend_from_slice(b"LR1 1");
+        assert_eq!(session.wake_in(now), Duration::from_millis(10));
+        assert_eq!(
+            session.wake_in(now + Duration::from_secs(1)),
+            Duration::from_millis(100)
+        );
+    }
+
+    #[test]
+    fn tree_payloads_are_optional_and_isolated_from_other_counters() {
+        let mut s = fixture();
+        s.source = Source::WindowsWsl;
+        let now = Instant::now();
+        s.line = b"WR1 0 10 - 400 800 - - - - C8 F10,20".to_vec();
+        assert!(s.handle_line(now).unwrap().is_none());
+        for (i, suffix) in [
+            "|P1|20,0,11,-,-,agent|31,20,15,30,45,worker",
+            "|P1|30,0,2,-,5,a|30,0,2,-,5,b",
+            "|P1|30,0,2,101,5,x",
+            "|P1|30,0,2,50,5,/path",
+            "",
+            "|P1|30,0,2,50,5,unsolicited",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let seq = i + 1;
+            let at = now + Duration::from_secs(seq as u64 * 2);
+            s.configure(Query {
+                period: Duration::from_secs(2),
+                detail: Some(2),
+                archive: false,
+                tree: (i != 5).then_some(9),
+            });
+            s.request_if_due(at).unwrap();
+            s.line = format!(
+                "WR1 {seq} {} 70 310 800 - - - - C8 -|31,30,45,worker{suffix}",
+                10 + 2 * seq
+            )
+            .into_bytes();
+            assert_eq!(s.handle_line(at).unwrap().unwrap().cpu, Some(30.));
+            if i == 5 {
+                assert!(s.take_tree().is_none());
+            } else {
+                assert_eq!(s.take_ranking().unwrap().1.len(), 1);
+                let (_, result) = s.take_tree().unwrap();
+                if i == 0 {
+                    assert_eq!(result.unwrap().nodes[1].parent, Some(0));
+                } else {
+                    assert!(result.is_err());
+                }
+            }
+        }
+    }
+
+    #[test]
     fn one_request_at_a_time_retimes_without_restarting_or_over_scanning() {
         let mut s = fixture();
         let now = Instant::now();
@@ -710,6 +954,7 @@ mod requests {
         let mut query = Query {
             period: Duration::from_millis(500),
             detail: Some(4),
+            tree: None,
             archive: true,
         };
         s.configure(query);
@@ -772,6 +1017,7 @@ mod requests {
                 Query {
                     period: Duration::from_secs(2),
                     detail: Some(1),
+                    tree: None,
                     archive: true,
                 },
             ));

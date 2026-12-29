@@ -181,12 +181,10 @@ fn selection_skips_headings_and_tracks_the_same_container_after_reordering() {
 #[test]
 fn compact_and_expanded_layouts_keep_all_resource_headers() {
     for w in [889., 950., 1120., 1920., 3840.] {
-        for sorted in Column::ALL {
-            let cols = columns(rect(0., 0., w, 30.), sorted);
-            assert_eq!(cols.last().unwrap().1.right(), w);
-            for (col, area) in cols {
-                assert!(area.width() >= 60. || (col == ShortId && sorted != ShortId));
-            }
+        let cols = columns(rect(0., 0., w, 30.));
+        assert_eq!(cols.last().unwrap().1.right(), w);
+        for (_, area) in cols {
+            assert!(area.width() >= 60.);
         }
     }
 }

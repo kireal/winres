@@ -22,6 +22,18 @@ function Invoke-WinResJson([string] $Line, [int] $Expected = 0) {
     return $obj
 }
 
+# A PowerShell pipe must reach stdin even when WinRes is a GUI executable.
+# The same PID on different workers is intentional. Do not use any real data.
+function Send-WinResFleet([string] $Body, [switch] $Preview, [int] $Expected = 0) {
+    $argv = @('swarm', 'sync', 'win-ci', '--json')
+    if ($Preview) { $argv += '--dry-run' }
+    $text = ($Body | & $exePath @argv | Out-String)
+    if ($LASTEXITCODE -ne $Expected) { throw "Unexpected fleet exit $LASTEXITCODE" }
+    $obj = ConvertFrom-Json -InputObject $text
+    if ($obj.schema_version -ne 1) { throw 'Unexpected fleet response' }
+    return $obj
+}
+
 try {
     [void][IO.Directory]::CreateDirectory($profileDir)
     $env:LOCALAPPDATA = $profileDir
@@ -47,6 +59,40 @@ try {
     if (-not $edit.hosts[0].containers) { throw 'Container setting was not saved' }
     $remove = Invoke-WinResJson 'swarm remove test@fixture.invalid'
     if (-not $remove.changed -or $remove.hosts.Count -ne 0) { throw 'Failed to remove fixture' }
+    $report = @{
+        schema_version = 1
+        observed_ms = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+        label = 'QA workers'
+        workers = @(
+            @{ id = 'fixture-a'; state = 'running'; cpus = 2; cpu_pct = 100; processes = @(
+                @{ pid = 900; ppid = 0; start_ticks = 81; name = 'dotnet.exe'; command_hint = 'test'
+                   launcher = @{ agent = 'TestDriver'; session = 'job-01' }; task = 'Check package' }
+            ) },
+            @{ id = 'fixture-b'; state = 'running'; cpus = 6; cpu_pct = 0; processes = @(
+                @{ pid = 900; ppid = 0; start_ticks = 100; name = 'MSBuild.exe' }
+            ) }
+        )
+    }
+    $body = ConvertTo-Json -InputObject $report -Depth 8 -Compress
+    $preview = Send-WinResFleet -Body $body -Preview
+    if (-not $preview.would_change -or $preview.changed) { throw 'The fleet preview was applied' }
+    if (Test-Path -LiteralPath (Join-Path $profileDir 'WinRes\Fleets')) { throw 'Preview wrote a fleet' }
+    $saved = Send-WinResFleet -Body $body
+    if (-not $saved.changed -or $saved.fleet.cpu_pct -ne 25) { throw 'Incorrect weighted CPU' }
+    if ((Send-WinResFleet -Body $body).changed) { throw 'Replaying a report changed it' }
+    $invalid = Send-WinResFleet -Body '{"schema_version":1}' -Expected 1
+    if ($invalid.reason -ne 'invalid_input') { throw 'Invalid fleet input was accepted' }
+    $rows = Invoke-WinResJson 'swarm show win-ci'
+    if ($rows.fleet.workers.Count -ne 2 -or $rows.fleet.workers[0].processes[0].command_hint -ne 'test') {
+        throw 'Failed to preserve tasks on separate workers'
+    }
+    $redacted = Invoke-WinResJson 'swarm show win-ci --private'
+    if (($redacted | ConvertTo-Json -Depth 10) -match 'win-ci|fixture-|QA workers|TestDriver|job-01|Check package|MSBuild|dotnet|"pid"') {
+        throw 'Private output exposed a report identifier'
+    }
+    if ((Invoke-WinResJson 'swarm hosts').hosts.Count -ne 0) { throw 'Fleet altered saved hosts' }
+    if (-not (Invoke-WinResJson 'swarm forget win-ci').changed) { throw 'Forget failed' }
+    if ((Invoke-WinResJson 'swarm list').fleets.Count -ne 0) { throw 'Fleet still present' }
     Write-Output "$version passed CLI checks."
 } finally {
     $env:LOCALAPPDATA = $priorAppData

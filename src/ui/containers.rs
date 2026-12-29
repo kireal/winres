@@ -151,7 +151,6 @@ pub(super) struct View {
     selected: Option<usize>,
     scroll_to: bool,
     offset: f32,
-    short_id_visible: bool,
     details_open: bool,
 }
 
@@ -227,13 +226,7 @@ impl View {
         let column = if reverse {
             self.column
         } else {
-            let all = Column::ALL;
-            let i = (self.column as usize + 1) % all.len();
-            if all[i] == ShortId && !self.short_id_visible {
-                Status
-            } else {
-                all[i]
-            }
+            Column::ALL[(self.column as usize + 1) % Column::ALL.len()]
         };
         self.sort_by(column);
     }
@@ -358,22 +351,7 @@ impl View {
             "containers"
         };
         let (switch, tabs_end) = super::tabs::show(ui, r, super::Pane::Containers, &count, unit);
-        let toggle = rect(r.right() - 47., y - 15., 32., 30.);
-        let icon = if *expanded {
-            Glyph::Shrink
-        } else {
-            Glyph::Expand
-        };
-        if button(
-            ui,
-            toggle,
-            "expand-containers",
-            icon,
-            *expanded,
-            "Toggle full container list  [F]",
-        ) {
-            *expanded = !*expanded;
-        }
+        let toggle = super::tabs::expand(ui, r, expanded);
         let w = (r.width() * 0.27)
             .clamp(264., 380.)
             .min(toggle.left() - tabs_end - 18.);
@@ -387,65 +365,18 @@ impl View {
             icon.paint(&p, pos2(tabs_end + 22., y), 14., color);
             left(&p, tabs_end + 34., y, title, sans(12.5), color);
         }
-        let focused = self.focus || ui.memory(|m| m.has_focus(search_id()));
-        field(&p, search, if focused { MINT } else { EDGE }, INSET);
-        Glyph::Search.paint(
-            &p,
-            pos2(search.left() + 16., y),
-            14.,
-            if focused { MINT } else { MUTED },
-        );
-        let text = search.shrink2(vec2(29., 4.));
-        let input = TextEdit::singleline(&mut self.filter)
-            .id(search_id())
-            .hint_text(RichText::new("Name, image, distro or ID").color(MUTED))
-            .desired_width(text.width())
-            .font(sans(13.5))
-            .text_color(BRIGHT)
-            .frame(Frame::NONE)
-            .margin(0.);
-        let response = ui.place(text, input);
-        if std::mem::take(&mut self.focus) {
-            response.request_focus();
-        }
-        if response.changed() {
-            self.changed();
-        }
-        if response.lost_focus() && ui.input(|i| i.key_pressed(Key::Escape)) {
-            self.clear_filter();
-        }
-        response
-            .on_hover_text("Search by name, image, WSL distribution or ID prefix  [/]  [Ctrl+F]");
-        let clear = rect(search.right() - 27., y - 12., 24., 24.);
-        let focus_area = if self.filter.is_empty() {
-            if !focused {
-                center(&p, clear.center().x, y, "/", mono(14.), DIM);
-            }
-            search.with_min_x(text.right())
-        } else {
-            let clear_button = click(ui, clear, "clear-container-filter");
-            Glyph::Close.paint(
-                &p,
-                clear.center(),
-                10.,
-                if clear_button.hovered() {
-                    BRIGHT
-                } else {
-                    MUTED
-                },
-            );
-            if clear_button.on_hover_text("Clear filter  [Esc]").clicked() {
-                self.clear_filter();
-            }
-            search.with_min_x(clear.right())
+        let field = super::tabs::Search {
+            id: search_id(),
+            hint: "Name, image, engine or ID",
+            limit: usize::MAX,
+            preset: false,
         };
-        for (i, area) in [search.with_max_x(text.left()), focus_area]
-            .into_iter()
-            .enumerate()
+        if field
+            .show(ui, search, &mut self.filter, &mut self.focus)
+            .on_hover_text("Search by name, image, engine or ID prefix  [/]  [Cmd+F]")
+            .changed()
         {
-            if click(ui, area, ("focus-container-search", i)).clicked() {
-                ui.memory_mut(|m| m.request_focus(search_id()));
-            }
+            self.changed();
         }
         switch
     }
@@ -518,8 +449,9 @@ impl View {
         let switch = self.toolbar(ui, bar, expanded, paused, loading);
         let mut body = inside.with_min_y(bar.bottom());
         let header = body.with_max_y(body.top() + 30.);
-        let columns = columns(header.shrink2(vec2(10., 0.)), self.column);
-        self.short_id_visible = columns[ShortId as usize].1.width() > 0.;
+        let columns = columns(header.shrink2(vec2(10., 0.)));
+        self.headers(ui, header, &columns);
+        body.set_top(header.bottom() + 1.);
         if self.matching == 0 {
             let diagnostics = !self.lines.is_empty();
             let empty_h = if diagnostics {
@@ -573,9 +505,6 @@ impl View {
                 return switch;
             }
             body.set_top(body.top() + empty_h);
-        } else {
-            self.headers(ui, header, &columns);
-            body.set_top(header.bottom() + 1.);
         }
         if !body.is_positive() {
             return switch;
@@ -654,15 +583,9 @@ impl View {
     }
 }
 
-fn columns(r: Rect, sorted: Column) -> [(Column, Rect); 9] {
-    // The ID is optional at snap widths. Keep it visible if the user has
-    // sorted by it before narrowing the window.
+fn columns(r: Rect) -> [(Column, Rect); 9] {
     let w = r.width();
-    let id = if w >= 1100. || sorted == ShortId {
-        (w * 0.10).clamp(110., 170.)
-    } else {
-        0.
-    };
+    let id = (w * 0.10).clamp(96., 170.);
     let status = (w * 0.145).max(118.);
     let cpu = (w * 0.08).max(80.);
     let memory = (w * 0.10).max(97.);

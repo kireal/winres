@@ -97,6 +97,7 @@ pub struct DriveSample {
 pub struct ProcessSample {
     pub pid: u32,
     pub parent_pid: u32,
+    pub system_service: bool,
     /// Label for grouping. A PID and its original image name remain available.
     pub application: Option<std::sync::Arc<str>>,
     pub name: String,

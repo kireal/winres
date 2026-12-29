@@ -1,110 +1,54 @@
 //! The board shows declarations from local agents, never inferred ownership.
-use super::{detail::action, glyph::Glyph, style::*};
+use super::{reader::Reader, style::*};
 use crate::archive::{cli::jobs, local_stamp as stamp};
 use eframe::egui::*;
 use serde_json::Value;
-use std::{
-    fmt::Write,
-    sync::mpsc,
-    time::{Duration, Instant},
-};
-
-type Entries = Result<Vec<Value>, &'static str>;
+use std::{fmt::Write, time::Duration};
 
 #[derive(Default)]
 pub(super) struct Board {
-    data: Option<Entries>,
-    pending: Option<mpsc::Receiver<Entries>>,
-    loaded: Option<Instant>,
+    reader: Reader<Vec<Value>>,
+}
+
+// A heartbeat should never reorder the list under the cursor.
+fn sorted(mut rows: Vec<Value>) -> Vec<Value> {
+    rows.sort_by_key(|r| {
+        (
+            matches!(r["state"].as_str(), Some("finished" | "unconfirmed")),
+            std::cmp::Reverse(r["created_ms"].as_i64()),
+            r["id"].as_str().unwrap_or_default().to_owned(),
+        )
+    });
+    rows
 }
 
 impl Board {
     #[cfg(test)]
     pub(super) fn empty_fixture() -> Self {
         Self {
-            data: Some(Ok(vec![])),
-            loaded: Some(Instant::now()),
-            pending: None,
+            reader: Reader::fixture(vec![]),
         }
     }
 
     fn update(&mut self, ctx: &Context, private: bool) {
-        if let Some(rx) = &self.pending {
-            let mut rows = match rx.try_recv() {
-                Ok(rows) => rows,
-                Err(mpsc::TryRecvError::Empty) => {
-                    ctx.request_repaint_after(Duration::from_secs(1));
-                    return;
-                }
-                Err(_) => Err("Agent board reader interrupted."),
-            };
-            // A heartbeat should never reorder the list under the cursor.
-            if let Ok(rows) = &mut rows {
-                rows.sort_by_key(|r| {
-                    (
-                        matches!(r["state"].as_str(), Some("finished" | "unconfirmed")),
-                        std::cmp::Reverse(r["created_ms"].as_i64()),
-                        r["id"].as_str().unwrap_or_default().to_owned(),
-                    )
-                });
-            }
-            self.pending = None;
-            self.data = Some(rows);
-            self.loaded = Some(Instant::now());
-        }
-        let period = Duration::from_secs(5);
-        if let Some(t) = self.loaded
-            && t.elapsed() < period
-        {
-            ctx.request_repaint_after(period.saturating_sub(t.elapsed()));
-            return;
-        }
-        let (tx, rx) = mpsc::channel();
-        let wake = ctx.clone();
-        if std::thread::Builder::new()
-            .name("Swarm agents".into())
-            .spawn(move || {
-                let _ = tx.send(jobs::read_board(private));
-                wake.request_repaint();
-            })
-            .is_ok()
-        {
-            self.pending = Some(rx);
-        } else {
-            self.data = Some(Err("Could not start the board reader."));
-            self.loaded = Some(Instant::now());
-        }
-        ctx.request_repaint_after(period);
+        self.reader.poll(ctx, Duration::from_secs(5), move || {
+            jobs::read_board(private).map(sorted)
+        });
     }
 
     pub(super) fn snapshot_ready(&mut self, ctx: &Context, private: bool) -> bool {
-        if self.data.is_none() {
+        if !self.reader.ready() {
             self.update(ctx, private);
         }
-        self.data.is_some()
+        self.reader.ready()
     }
 
     pub(super) fn show(&mut self, ui: &mut Ui, r: Rect, y: f32, private: bool, logo: TextureId) {
-        if action(
-            ui,
-            rect(r.right() - 148., y - 14., 100., 28.),
-            "Refresh",
-            Glyph::Time,
-        ) {
-            self.loaded = None;
-        }
+        self.reader.refresh_button(ui, r, y);
         self.update(ui.ctx(), private);
         let p = ui.painter();
-        let rows = match &self.data {
-            Some(Ok(rows)) => rows,
-            other => {
-                let msg = other
-                    .as_ref()
-                    .and_then(|v| v.as_ref().err().copied())
-                    .unwrap_or("Reading agent board…");
-                center(p, r.center().x, r.center().y, msg, sans(15.), MUTED);
-                return;
-            }
+        let Some(rows) = self.reader.contents(ui, r, "Reading agent board…") else {
+            return;
         };
         let n = rows
             .iter()
@@ -132,7 +76,7 @@ impl Board {
             p,
             x + 76.,
             top + 31.,
-            "Agents report their own jobs. A missed check-in releases the hold after 2 minutes.",
+            "Agents report their own jobs. Holds end 2 minutes after a missed check-in.",
             sans(14.5),
             BRIGHT,
         );
@@ -332,6 +276,7 @@ mod tests {
         tests::{fixture, key, labels, render},
     };
     use serde_json::json;
+    use std::sync::mpsc;
 
     #[test]
     fn snapshot_waits_for_the_initial_board_read_even_when_empty() {
@@ -339,8 +284,7 @@ mod tests {
         let (tx, rx) = mpsc::channel();
         app.dialog = Some(Dialog::Agents);
         app.agents = Some(Board {
-            pending: Some(rx),
-            ..Default::default()
+            reader: Reader::pending(rx),
         });
         crate::ui::tests::check_delayed_snapshot(&ctx, &mut app, || tx.send(Ok(vec![])).unwrap());
     }
@@ -364,10 +308,9 @@ mod tests {
             older["job"]["agent"] = json!("earlier");
             older["cores"] = json!(1.5);
             older["ram_gib"] = json!(2.0);
-            tx.send(Ok(vec![older, entry])).unwrap();
+            tx.send(Ok(sorted(vec![older, entry]))).unwrap();
             app.agents = Some(Board {
-                pending: Some(rx),
-                ..Default::default()
+                reader: Reader::pending(rx),
             });
             render(&ctx, &mut app, size, vec![]);
             let out = render(&ctx, &mut app, size, vec![]);

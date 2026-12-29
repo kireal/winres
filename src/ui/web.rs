@@ -299,8 +299,11 @@ impl Viewer {
 impl App {
     pub(super) fn can_mirror(&self) -> bool {
         self.capture.is_none()
+            && self.local_tree.is_none()
+            && self.card_tree.is_none()
             && !self.byte.private_input()
             && !self.byte.archive_visible()
+            && !self.byte.wants_tasks()
             && matches!(
                 self.dialog,
                 None | Some(Dialog::Instrument(_) | Dialog::Machine(_))
@@ -398,6 +401,8 @@ mod tests {
             Dialog::Recording,
             Dialog::Report,
             Dialog::Agents,
+            Dialog::Fleets,
+            Dialog::Tree,
             Dialog::Guide,
         ] {
             app.dialog = Some(d);

@@ -1,4 +1,4 @@
-# Run continuously with POSIX awk. Process names require a ranking or digest request.
+# Run continuously with POSIX awk. Names require a ranking, digest or tree request.
 # Open procfs and sysfs afresh for each sample; keep stdin for SSH.
 function first(file,    line) {
     if ((getline line < file) <= 0) line = ""
@@ -205,14 +205,21 @@ function disk(    cmd, id, file, line, f, i, n, a, b) {
     return pair("disk")
 }
 
-# Read only comm, PID, CPU ticks, start time and resident pages. Paths are
+# Read only comm, PID, PPID, CPU ticks, start time and resident pages. Paths are
 # derived from procfs directory names, never from process-supplied text.
-function tasks(    cmd,path,line,pid,name,f,n,ticks,delta,i,j,span,scale,rss,result,rows) {
+function tasks(    cmd,path,line,pid,name,f,n,ticks,delta,i,j,span,scale,rss,result,rows,ready,pct) {
     span = tick_total - last_ticks
     scale = span > 0 && last_scale == tick_scale ? 100 * tick_scale / span : 0
+    if (tree && !page_checked) {
+        cmd = "getconf PAGESIZE 2>/dev/null"
+        if ((cmd | getline page_size) < 1 || !uint(page_size)) page_size = 0
+        close(cmd)
+        page_checked = 1
+    }
     cmd = "printf \"%s\\n\" /proc/[0-9]*/stat"
     while ((cmd | getline path) > 0) {
-        if (path !~ /^\/proc\/[0-9]+\/stat$/ || ++rows > 16384) continue
+        if (path !~ /^\/proc\/[0-9]+\/stat$/) continue
+        if (++rows > 16384) { partial = 1; continue }
         pid = substr(path, 7, length(path) - 11)
         line = first(path)
         if (index(line, pid " (") != 1 || !match(line, /\) [A-Za-z] /)) continue
@@ -223,7 +230,20 @@ function tasks(    cmd,path,line,pid,name,f,n,ticks,delta,i,j,span,scale,rss,res
         if (n < 22 || f[1] == "Z" || !uint(f[12]) || !uint(f[13]) || !uint(f[20]) || !uint(f[22])) continue
         ticks = f[12] + f[13]
         delta = ticks - past_cpu[pid]
-        if (scale && pid in task_seen && past_start[pid] == f[20] && delta >= 0 && name ~ /[^ ]/) {
+        ready = scale && pid in task_seen && past_start[pid] == f[20] && delta >= 0
+        gsub(/[^ -~]|[|\/\\]/, "_", name)
+        name = substr(name, 1, 63)
+        sub(/^ +/, "", name)
+        sub(/ +$/, "", name)
+        if (tree && name ~ /[^ ]/ && uint(f[2]) && pid != f[2] && f[20] > 0) {
+            if (num_nodes < 4096) {
+                pct = delta * scale
+                nodes[++num_nodes] = sprintf("|%d,%s,%s,%s,%s,%s", pid, f[2], f[20],
+                    ready ? sprintf("%.3f", pct > 100 ? 100 : pct) : "-",
+                    page_size ? sprintf("%.0f", f[22] * page_size) : "-", name)
+            } else partial = 1
+        }
+        if (ready && name ~ /[^ ]/) {
             for (i = 1; i <= 5; i++)
                 if (!(i in best) || delta > best[i] || (delta == best[i] && f[22] > pages[i])) break
             if (i <= 5) {
@@ -234,11 +254,10 @@ function tasks(    cmd,path,line,pid,name,f,n,ticks,delta,i,j,span,scale,rss,res
                     pages[j] = pages[j-1]
                     names[j] = names[j-1]
                 }
-                gsub(/[^ -~]|[|\/\\]/, "_", name)
                 best[i] = delta
                 ids[i] = pid
                 pages[i] = f[22] + 0
-                names[i] = substr(name, 1, 63)
+                names[i] = name
             }
         }
         task_seen[pid] = seq
@@ -281,8 +300,10 @@ BEGIN {
             delete prior_a[key]
             delete prior_b[key]
         }
-        inspecting = request == "t" || request == "h"
-        if (inspecting) { retain = request == "h"; last_scan = stamp }
+        tree = request == "p"
+        partial = num_nodes = 0
+        inspecting = request == "t" || request == "h" || tree
+        if (inspecting) { retain = request == "h" || tree; last_scan = stamp }
         else if (stamp - last_scan > 12) retain = 0
         top = inspecting ? tasks() : ""
         if (inspecting || !retain) for (pid in task_seen) if (task_seen[pid] != seq) {
@@ -296,7 +317,15 @@ BEGIN {
             storage = space()
             space_time = stamp
         }
-        printf "%s %d %s %s %s %s %s %s %s %s%s%s\n", scoped ? "LC1" : "LR1", seq, stamp, cpu, used, total, net, io, cpus, storage, brand, top
+        printf "%s %d %s %s %s %s %s %s %s %s%s%s", scoped ? "LC1" : "LR1", seq, stamp, cpu, used, total, net, io, cpus, storage, brand, top
+        if (tree) {
+            printf "|P1%s", partial ? "+" : ""
+            for (idx = 1; idx <= num_nodes; idx++) {
+                printf "%s", nodes[idx]
+                delete nodes[idx]
+            }
+        }
+        printf "\n"
         fflush()
         prev_time = stamp
         # Stay idle until a single byte from the client. No queue of stale
@@ -304,6 +333,6 @@ BEGIN {
         cmd = "timeout 15 dd bs=1 count=1 2>/dev/null"
         ok = (cmd | getline request)
         close(cmd)
-        if (ok != 1 || (request != "s" && request != "t" && request != "h")) exit
+        if (ok != 1 || (request != "s" && request != "t" && request != "h" && request != "p")) exit
     }
 }

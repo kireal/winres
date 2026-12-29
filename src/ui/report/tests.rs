@@ -300,11 +300,19 @@ fn app_picker_changes_the_track_and_keeps_a_frozen_cursor() {
 #[test]
 fn history_toolbar_buttons_fit_next_to_search_and_open_the_intended_sheet() {
     for size in [vec2(960., 630.), vec2(1300., 720.), vec2(1760., 930.)] {
-        for (label, dialog) in [("Report", Dialog::Report), ("Agents", Dialog::Agents)] {
+        for (label, dialog) in [
+            ("Trees", Dialog::Tree),
+            ("Fleets", Dialog::Fleets),
+            ("Report", Dialog::Report),
+            ("Agents", Dialog::Agents),
+        ] {
             let (ctx, mut app) = fixture();
             app.table.pane = crate::ui::Pane::Swarm;
             app.byte.enabled = true;
             render(&ctx, &mut app, size, vec![]);
+            let frame = render(&ctx, &mut app, size, vec![]);
+            assert!(!labels(&frame).any(|(s, _)| s == "Fleets"));
+            app.swarm.show_fleets = true;
             let frame = render(&ctx, &mut app, size, vec![]);
             let bounds = |name: &str| {
                 labels(&frame)
@@ -312,6 +320,8 @@ fn history_toolbar_buttons_fit_next_to_search_and_open_the_intended_sheet() {
                     .unwrap_or_else(|| panic!("Missing {name} at {size:?}"))
                     .1
             };
+            assert!(bounds("Trees").right() < bounds("Fleets").left());
+            assert!(bounds("Fleets").right() < bounds("Agents").left());
             assert!(bounds("Agents").right() < bounds("Report").left());
             assert!(bounds("Report").right() < bounds("Add Host").left());
             // Switch via an egui pointer release. The fixture has no
@@ -332,7 +342,9 @@ fn history_toolbar_buttons_fit_next_to_search_and_open_the_intended_sheet() {
             // Seed the destination before the frame that opens the modal.
             if label == "Report" {
                 app.report = loaded(sample(4, 60, 1));
-            } else {
+            } else if label == "Fleets" {
+                app.fleets = Some(crate::ui::fleets::Panel::empty_fixture());
+            } else if label == "Agents" {
                 app.agents = Some(crate::ui::agents::Board::empty_fixture());
             }
             render(&ctx, &mut app, size, input(false));
@@ -361,4 +373,24 @@ fn an_empty_archive_offers_settings_without_turning_on_recording() {
         assert_eq!(app.dialog, Some(Dialog::Recording));
         assert_eq!(app.recorder.mode, crate::archive::Mode::Off);
     }
+}
+
+#[test]
+fn tasks_now_works_from_this_mac_and_returns_to_the_same_history_cursor() {
+    let size = vec2(960., 630.);
+    let (ctx, mut app) = fixture();
+    app.private = true;
+    app.dialog = Some(Dialog::Report);
+    app.report = loaded(sample(4, 60, 1));
+    app.report.replay.seek(20, 2);
+    click_label(&ctx, &mut app, size, "Tasks now");
+    let out = render(&ctx, &mut app, size, vec![]);
+    assert!(app.report.tasks_live() && !app.can_mirror());
+    assert!(labels(&out).any(|(t, _)| t == "TASK REPORT"));
+    assert!(labels(&out).any(|(t, _)| t == "This PC"));
+    assert!(!labels(&out).any(|(t, _)| t == "Replay" || t == "Personal Swarm"));
+    click_label(&ctx, &mut app, size, "History");
+    assert!(!app.report.is_tasks());
+    assert_eq!((app.report.replay.bin, app.report.replay.host), (20, 2));
+    assert!(app.task_feed.is_none());
 }

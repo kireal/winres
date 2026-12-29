@@ -8,6 +8,11 @@ use eframe::egui::Context;
 
 impl App {
     pub(super) fn set_dashboard(&mut self, combined: bool) {
+        if combined && let Some(panel) = &self.local_tree {
+            self.card_tree = Some(panel.for_scope(true));
+        } else if !combined && let Some(panel) = &self.card_tree {
+            self.local_tree = Some(panel.for_scope(false));
+        }
         if combined {
             self.swarm.enter_combined(self.table.pane);
             self.table.pane = Pane::Swarm;
@@ -21,9 +26,13 @@ impl App {
     pub(super) fn handle_command(
         &mut self,
         ctx: &Context,
+        frame: &eframe::Frame,
         cmd: Command,
     ) -> Result<Reply, &'static str> {
         match cmd {
+            Command::Window(crate::control::WindowAction::RestoreHidden) => {
+                Ok(Reply::Restored(super::tray::restore_hidden(frame)))
+            }
             Command::Viewer(r) => self
                 .viewer
                 .command(ctx, r, !self.can_mirror())

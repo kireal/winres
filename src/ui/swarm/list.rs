@@ -248,82 +248,45 @@ impl View {
         }
     }
 
-    fn filter_bar(&mut self, ui: &mut Ui, r: Rect) {
-        let active = ui.memory(|m| m.has_focus(search_id())) || self.focus_search;
-        let p = ui.painter().clone();
-        field(&p, r, if active { VIOLET } else { EDGE }, INSET);
-        Glyph::Search.paint(
-            &p,
-            pos2(r.left() + 15., r.center().y),
-            14.,
-            if active { VIOLET } else { MUTED },
-        );
-        let area = r.shrink2(vec2(28., 4.));
-        let response = ui.place(
-            area,
-            TextEdit::singleline(&mut self.filter)
-                .id(search_id())
-                .hint_text(
-                    RichText::new(if area.width() < 126. {
-                        "Filter"
-                    } else {
-                        "Filter remote hosts"
-                    })
-                    .color(MUTED),
-                )
-                .desired_width(area.width())
-                .font(sans(13.5))
-                .text_color(BRIGHT)
-                .frame(Frame::NONE)
-                .margin(0.)
-                .char_limit(256),
-        );
-        if std::mem::take(&mut self.focus_search) {
-            response.request_focus();
+    /// Fleets are a separate feature that needs an agent to publish a report.
+    /// Offer them once there is one to open, or a saved file to repair.
+    fn check_fleets(&mut self, ui: &Ui) {
+        if !self.persist {
+            return;
         }
-        if response.lost_focus() && ui.input(|i| i.key_pressed(Key::Escape)) {
-            self.clear_filter();
-        }
-        if self.filter.is_empty() {
-            center(&p, r.right() - 15., r.center().y, "/", mono(13.), DIM);
-        } else {
-            let clear = rect(r.right() - 26., r.center().y - 12., 24., 24.);
-            Glyph::Close.paint(&p, clear.center(), 11., MUTED);
-            if click(ui, clear, "clear-swarm")
-                .on_hover_text("Clear filter")
-                .clicked()
-            {
-                self.clear_filter();
-            }
+        self.fleet_reports
+            .poll(ui.ctx(), std::time::Duration::from_secs(5), || {
+                fleets::load().map(|f| !f.is_empty())
+            });
+        // Never move a neighboring button under a click.
+        if let Some(found) = self.fleet_reports.latest()
+            && !ui.input(|i| i.pointer.any_down() || i.pointer.any_released())
+        {
+            self.show_fleets = !matches!(found, Ok(false));
         }
     }
 
     fn toolbar(&mut self, ui: &mut Ui, r: Rect, expanded: &mut bool) -> Action {
+        self.check_fleets(ui);
         let y = r.center().y;
         let count = self.peers.len() + 1;
         let unit = if count == 1 { "host" } else { "hosts" };
         let (switch, tabs_end) =
             super::super::tabs::show(ui, r, Pane::Swarm, &count.to_string(), unit);
-        if switch != Pane::Swarm {
-            return Action::Pane(switch);
-        }
-        let enlarge = rect(r.right() - 47., y - 15., 32., 30.);
-        if button(
-            ui,
-            enlarge,
-            "expand-swarm",
-            if *expanded {
-                Glyph::Shrink
-            } else {
-                Glyph::Expand
-            },
-            *expanded,
-            "Toggle full Swarm view  [F]",
-        ) {
-            *expanded = !*expanded;
-        }
+        let mut action = if switch != Pane::Swarm {
+            Action::Pane(switch)
+        } else {
+            Action::None
+        };
+        let enlarge = super::super::tabs::expand(ui, r, expanded);
         let manage = rect(enlarge.left() - 40., y - 15., 32., 30.);
-        let add = rect(manage.left() - 113., y - 15., 105., 30.);
+        // Preserve the tabs, labels and a usable search field at snap widths.
+        let before = |next: Rect, wide: f32, compact: f32| {
+            let w = if r.width() >= 1150. { wide } else { compact };
+            let gap = if r.width() < 1000. { 4. } else { 8. };
+            rect(next.left() - w - gap, y - 15., w, 30.)
+        };
+        let add = before(manage, 105., 76.);
         if button(
             ui,
             manage,
@@ -331,7 +294,7 @@ impl View {
             Glyph::Settings,
             false,
             "Manage saved SSH hosts",
-        ) || pill(
+        ) | pill(
             ui,
             add,
             "Add Host",
@@ -340,9 +303,9 @@ impl View {
             "Add a Mac, Linux host or Windows PC via WSL",
         ) {
             self.edit(None);
-            return Action::Manage;
+            action = Action::Manage;
         }
-        let report = rect(add.left() - 99., y - 15., 91., 30.);
+        let report = before(add, 91., 64.);
         if pill(
             ui,
             report,
@@ -351,9 +314,9 @@ impl View {
             MINT,
             "Replay saved activity and compare hosts  [Ctrl+R]",
         ) {
-            return Action::Report;
+            action = Action::Report;
         }
-        let agents = rect(report.left() - 98., y - 15., 90., 30.);
+        let agents = before(report, 90., 64.);
         if pill(
             ui,
             agents,
@@ -362,13 +325,50 @@ impl View {
             CYAN,
             "View self-reported jobs and active reservations",
         ) {
-            return Action::Agents;
+            action = Action::Agents;
+        }
+        let mut next = agents;
+        if self.show_fleets {
+            next = before(agents, 85., 59.);
+            if pill(
+                ui,
+                next,
+                "Fleets",
+                Glyph::Swarm,
+                GOLD,
+                "Monitor separate fleets reported by agents on this PC",
+            ) {
+                action = Action::Fleets;
+            }
+        }
+        let trees = before(next, 82., 54.);
+        if pill(
+            ui,
+            trees,
+            "Trees",
+            Glyph::Tree,
+            MINT,
+            "View live process trees on this PC and connected hosts",
+        ) {
+            action = Action::Trees;
         }
         let width = (r.width() * 0.22)
             .clamp(195., 310.)
-            .min(agents.left() - tabs_end - 20.);
-        self.filter_bar(ui, rect(agents.left() - width - 9., y - 15., width, 30.));
-        Action::None
+            .min(trees.left() - tabs_end - 14.);
+        let field = super::super::tabs::Search {
+            id: search_id(),
+            hint: "Filter remote hosts",
+            limit: 256,
+            preset: false,
+        };
+        let search = rect(trees.left() - width - 9., y - 15., width, 30.);
+        if field
+            .show(ui, search, &mut self.filter, &mut self.focus_search)
+            .changed()
+        {
+            self.selected = None;
+        }
+        action
     }
 
     fn header(&mut self, ui: &Ui, r: Rect) {
@@ -455,22 +455,27 @@ impl View {
             rect(description.left(), description.center().y - 3., 6., 6.),
             color,
         );
-        let detail = match peer {
-            None if !self.chip.is_empty() => self.chip.as_str(),
-            None if local.0 == "LIVE" => "This PC",
+        let hardware = match peer {
+            None if !self.chip.is_empty() => Some(self.chip.as_str()),
+            None if local.0 == "LIVE" => Some("This PC"),
             Some(Peer {
                 model: Some(model), ..
-            }) => model.as_ref(),
+            }) => Some(model.as_ref()),
             Some(Peer {
                 status: Status::Live(_, data),
                 ..
-            }) => data.platform.label(),
-            _ => label,
+            }) => Some(data.platform.label()),
+            _ => None,
+        };
+        // Name any other state before the hardware, which may be cut short.
+        let detail = match hardware {
+            Some(name) if peer.is_some() && label != "Live" => format!("{label} · {name}"),
+            name => name.unwrap_or(label).to_owned(),
         };
         fit(
             p,
             description.with_min_x(description.left() + 12.),
-            detail,
+            &detail,
             sans(12.),
             if color == MINT { MUTED } else { color },
             false,
@@ -491,33 +496,37 @@ impl View {
             let note = peer.hint(self.paused);
             if response
                 .on_hover_text(format!(
-                    "{address} · {label}\n{detail}\n{note}\nClick for graphs and top processes."
+                    "{address} · {label}\n{}\n{note}\nClick for graphs and top processes.",
+                    hardware.unwrap_or("Hardware unknown")
                 ))
                 .clicked()
             {
                 self.selected = Some(idx);
                 return Action::Inspect(idx);
             }
+            let edit = rect(cells[5].right() - 32., y - 14., 30., 28.);
+            let res = click(ui, edit, ("swarm-edit", idx));
+            Glyph::Edit.paint(
+                p,
+                edit.center(),
+                15.,
+                if res.hovered() { VIOLET } else { MUTED },
+            );
+            if res.on_hover_text("Edit or remove this host").clicked() {
+                self.edit(Some(idx - 1));
+                return Action::Manage;
+            }
             if !self.paused && (peer.held || matches!(peer.status, Status::Trouble(..))) {
-                let r = rect(cells[5].left(), y - 14., cells[5].width(), 28.);
-                let text = if peer.held { "Connect" } else { "Retry" };
-                let res = click(ui, r, ("swarm-retry", idx));
-                field(p, r, if res.hovered() { VIOLET } else { EDGE }, RAISED);
-                center(p, r.center().x, y, text, sans(13.), VIOLET);
-                retry = res.on_hover_text("Connect over SSH now").clicked();
-            } else {
-                let r = rect(cells[5].right() - 32., y - 14., 30., 28.);
-                let res = click(ui, r, ("swarm-edit", idx));
-                Glyph::Edit.paint(
+                let connect = edit.translate(vec2(-37., 0.));
+                let res = click(ui, connect, ("swarm-retry", idx));
+                field(
                     p,
-                    r.center(),
-                    15.,
-                    if res.hovered() { VIOLET } else { MUTED },
+                    connect,
+                    if res.hovered() { VIOLET } else { EDGE },
+                    RAISED,
                 );
-                if res.on_hover_text("Edit or remove this host").clicked() {
-                    self.edit(Some(idx - 1));
-                    return Action::Manage;
-                }
+                Glyph::Play.paint(p, connect.center(), 14., MINT);
+                retry = res.on_hover_text("Connect over SSH now").clicked();
             }
         } else {
             let data = self.local_data(local.0).unwrap_or_default();

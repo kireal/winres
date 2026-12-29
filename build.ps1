@@ -140,7 +140,7 @@ try {
         Copy-Item -LiteralPath (Join-Path $root $file) -Destination $dist -Force
     }
     $docs = @(
-        'WinRes.png', 'CPU.png', 'Containers.png', 'SwarmOverview.png', 'SwarmReport.png', 'Agents.png',
+        'WinRes.png', 'CPU.png', 'Containers.png', 'SwarmOverview.png', 'SwarmReport.png', 'Agents.png', 'Tasks.png', 'Fleets.png',
         'Sources.md', 'Guide.md', 'CLI.md', 'SwarmAnalytics.md', 'Viewer.md', 'SwarmProtocol.md', 'agent/SKILL.md'
     )
     foreach ($asset in $docs) {

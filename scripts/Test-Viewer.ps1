@@ -70,8 +70,19 @@ do {
     }
     Start-Sleep -Milliseconds 100
 } while ($true)
+# Some Edge installations exit successfully without writing the requested DOM.
+# Fall back only when there was no page to check. A failed assertion or an
+# explicitly selected browser must always fail the build.
+if (-not $PSBoundParameters.ContainsKey('Edge') -and $p.ExitCode -eq 0 -and [string]::IsNullOrWhiteSpace($html)) {
+    $chrome = Join-Path $env:ProgramFiles 'Google\Chrome\Application\chrome.exe'
+    if (Test-Path -LiteralPath $chrome -PathType Leaf) {
+        Write-Warning 'Edge returned an empty page. Running the same viewer checks with Chrome.'
+        & $PSCommandPath -Edge $chrome
+        return
+    }
+}
 foreach ($w in $widths) {
     $result = [regex]::Match($html, "<output id=""w$w"">([^<]+)</output>").Groups[1].Value
-    if ($result -ne 'pass') { throw "Viewer at $w px failed ($result). Edge exit $($p.ExitCode)" }
+    if ($result -ne 'pass') { throw "Viewer at $w px failed ($result). Browser exit $($p.ExitCode)" }
     Write-Output "Viewer at $w px passed."
 }

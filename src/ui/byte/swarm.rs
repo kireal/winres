@@ -3,6 +3,7 @@
 mod history;
 use super::*;
 use crate::swarm::{Reading, aggregate::Totals};
+pub(super) use history::span as history_span;
 
 const SHORTCUTS: [&str; 3] = ["Last hour", "CPU jumps", "Fit 4 agents"];
 
@@ -52,7 +53,7 @@ pub(in crate::ui) struct Host {
     pub reading: Reading,
 }
 pub(in crate::ui) struct Snapshot {
-    pub revision: (u64, bool, bool, u16),
+    pub revision: (u64, bool, bool, u32),
     pub at: Option<Instant>,
     pub continuity: u64,
     pub totals: Totals,
@@ -370,6 +371,7 @@ impl Byte {
     ) {
         let Some(view) = view else {
             if let Some(state) = self.swarm.take() {
+                self.tasks = Default::default();
                 (self.talk, self.next, self.turn) = state.saved;
                 self.draft.clear();
                 self.rebuild();
@@ -392,6 +394,7 @@ impl Byte {
                     .refresh_live(view, private, state.snapshot.expected);
             }
         } else {
+            self.clear_tasks();
             let snapshot = view.byte_snapshot(private);
             self.swarm = Some(State::new(snapshot, (self.talk, self.next, self.turn)));
             self.talk = Conversation::Auto;
@@ -418,26 +421,7 @@ impl Byte {
         let width = (r.width() + 5.) / 3.;
         let cell = |i: usize, y| rect(r.left() + i as f32 * width, y, width - 5., h);
         let mut y = r.top();
-        for (i, (label, q)) in [
-            ("Recap", Question::Recap),
-            ("Changes", Question::Change),
-            ("Hosts", Question::Coverage),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            if prompt(
-                ui,
-                p,
-                cell(i, y),
-                label,
-                self.talk == Conversation::Swarm(q),
-            ) {
-                self.speak(Conversation::Swarm(q));
-            }
-        }
         if self.archive_enabled {
-            y += h + 5.;
             for (i, label) in SHORTCUTS.into_iter().enumerate() {
                 let selected = self.talk == Conversation::Swarm(Question::History)
                     && self.swarm.as_ref().unwrap().lookup.shortcut == Some(label);
@@ -447,17 +431,13 @@ impl Byte {
                     ui.ctx().request_repaint();
                 }
             }
+            y += h + 5.;
         }
         let state = self.swarm.as_ref().unwrap();
         let s = &state.snapshot;
         let n = s.totals.coverage.active.count_ones();
         let partial = n < s.expected as u32;
-        let header = rect(
-            r.left(),
-            y + h + 5.,
-            r.width(),
-            if tight { 31. } else { 44. },
-        );
+        let header = rect(r.left(), y, r.width(), if tight { 31. } else { 44. });
         let title = if paused { "AT PAUSE" } else { "LIVE READINGS" };
         left(p, r.left(), header.center().y, title, pixel(20.), BRIGHT);
         let unit = if s.expected == 1 { "host" } else { "hosts" };

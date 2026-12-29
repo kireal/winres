@@ -19,7 +19,7 @@ CREATE TABLE sessions(
     started_ms INTEGER NOT NULL, last_seen_ms INTEGER NOT NULL,
     ended_ms INTEGER, reason TEXT
 ) STRICT;
-CREATE INDEX sessions_by_host ON sessions(host,last_seen_ms);
+CREATE INDEX sessions_by_start ON sessions(host,started_ms);
 CREATE TABLE latest(
     host INTEGER PRIMARY KEY REFERENCES hosts(id),
     run INTEGER NOT NULL REFERENCES runs(id),

@@ -43,6 +43,20 @@ fn main() {
     println!("cargo:rerun-if-changed=assets/lookout.rs");
     println!("cargo:rerun-if-changed=assets/skyline.rs");
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
+    // The Windows SSH client takes the complete collector as one argument.
+    // Preserve AWK statement boundaries, including continuation lines.
+    println!("cargo:rerun-if-changed=src/swarm/collect-linux.awk");
+    let mut collector = String::new();
+    for line in include_str!("src/swarm/collect-linux.awk")
+        .lines()
+        .map(str::trim)
+    {
+        if !line.is_empty() && !line.starts_with('#') {
+            collector.push_str(line);
+            collector.push('\n');
+        }
+    }
+    fs::write(out.join("collect-linux.awk"), collector).unwrap();
     let ico = out.join("WinRes.ico");
     fs::write(&ico, icon()).unwrap();
     fs::write(out.join("mascot.rgba"), mascot::logo(96)).unwrap();

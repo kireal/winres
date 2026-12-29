@@ -287,6 +287,27 @@ const inspector = (() => {
       }
     });
   }
+  // A pointer press or keyboard focus belongs to a host, never a rank.
+  // Replace a row if its destination changes, even if a slot was reused.
+  function hostRow(parent, index, host) {
+    const id=data.hosts[host].id;
+    let node=parent.children[index];
+    if (node?.dataset.peer!==String(id)) {
+      const button=document.createElement("button");
+      button.type="button";
+      button.dataset.peer=String(id);
+      button.onclick=()=>{
+        if (!button.isConnected || !data) return;
+        const current=data.hosts.findIndex(h=>h.id===id);
+        if (current>=0) go(current);
+      };
+      if (node) node.replaceWith(button);
+      else parent.append(button);
+      node=button;
+    }
+    node.dataset.host=String(host);
+    return node;
+  }
   function ranking() {
     const active=machine<0 && !detail && !replay;
     $("area").classList.toggle("ranked",active);
@@ -302,14 +323,7 @@ const inspector = (() => {
     if (!ranking.children.length) ranking.replaceChildren();
     while (ranking.children.length>tasks.length) ranking.lastChild.remove();
     tasks.forEach((task,i)=>{
-      let node=ranking.children[i];
-      if (!node) {
-        node=document.createElement("button");
-        node.type="button";
-        node.onclick=()=>go(Number(node.dataset.host));
-        ranking.append(node);
-      }
-      node.dataset.host=String(task.host);
+      const node=hostRow(ranking,i,task.host);
       const cpu=percent(task.cpu);
       cells(node,[[task.name,data.hosts[task.host].name],[cpu,bytes(task.ram)]]);
       node.title=task.name+" · "+cpu+" of Swarm CPU";
@@ -491,17 +505,12 @@ const inspector = (() => {
     lines.forEach((item,i)=>{
       const host=machines?order[i]:item.host, actionable=Number.isInteger(host);
       const line=machines?lines[host]:item;
-      let node=rows.children[i];
+      let node=actionable?hostRow(rows,i,host):rows.children[i];
       if (!node) {
-        node=document.createElement(actionable?"button":"div");
-        node.className="columns";
-        if (actionable) {
-          node.type="button";
-          node.onclick=()=>go(Number(node.dataset.host));
-        }
+        node=document.createElement("div");
         rows.append(node);
       }
-      if (actionable) node.dataset.host=String(host);
+      node.className="columns";
       if (machines) {
         const p=line.live?current(line):undefined;
         const text=[line.chip,line.guest?"Guest":"",line.state.toLowerCase()==="live"?"":line.state].filter(Boolean).join(" · ");

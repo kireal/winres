@@ -8,6 +8,9 @@ use std::{
 };
 
 const SLOTS: usize = MAX_HOSTS + 1;
+// The live timeline still has one slot per saved host plus This PC.
+// A reported fleet only needs the instantaneous, capacity-weighted sum.
+pub(super) const MAX_SOURCES: usize = u32::BITS as usize;
 const MAX_SPAN: Duration = Duration::from_millis(7500);
 
 pub fn freshness(period: Duration) -> Duration {
@@ -116,21 +119,21 @@ impl Stream {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Coverage {
-    pub active: u16,
-    pub cpu: u16,
-    pub memory: u16,
-    pub disk: u16,
-    pub network: u16,
+    pub active: u32,
+    pub cpu: u32,
+    pub memory: u32,
+    pub disk: u32,
+    pub network: u32,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Totals {
     pub reading: Reading,
     pub coverage: Coverage,
-    pub capacities: [f32; SLOTS],
+    pub capacities: [f32; MAX_SOURCES],
 }
 
-fn add(sum: &mut Option<[u64; 2]>, pair: Option<[u64; 2]>, mask: &mut u16, bit: u16) {
+fn add(sum: &mut Option<[u64; 2]>, pair: Option<[u64; 2]>, mask: &mut u32, bit: u32) {
     if let Some(values) = pair {
         let total = sum.get_or_insert([0, 0]);
         for i in 0..2 {
@@ -141,14 +144,15 @@ fn add(sum: &mut Option<[u64; 2]>, pair: Option<[u64; 2]>, mask: &mut u16, bit: 
 }
 
 impl Totals {
-    fn combine(rows: &[Option<Reading>; SLOTS]) -> Self {
+    pub(super) fn combine<const N: usize>(rows: &[Option<Reading>; N]) -> Self {
+        const { assert!(N <= MAX_SOURCES) }
         let mut out = Self::default();
         let r = &mut out.reading;
         let coverage = &mut out.coverage;
         let (mut used, mut total) = (0_f64, 0_f64);
         for (i, &row) in rows.iter().enumerate() {
             let Some(d) = row else { continue };
-            let bit = 1u16 << i;
+            let bit = 1u32 << i;
             coverage.active |= bit;
             if let Some((load, cores)) = d.cpu.zip(d.capacity)
                 && load.is_finite()
@@ -182,7 +186,7 @@ impl Totals {
 pub struct Timeline {
     at: Option<Instant>,
     consumed: [Option<Instant>; SLOTS],
-    members: u16,
+    members: u32,
     issued: Option<Instant>,
     wait: Option<Duration>,
 }
@@ -209,8 +213,8 @@ impl Timeline {
         self.wait = None;
         let mut stamps = [None; SLOTS];
         let mut rows = [None; SLOTS];
-        let mut members = 0_u16;
-        let mut advanced = 0_u16;
+        let mut members = 0_u32;
+        let mut advanced = 0_u32;
         for (i, s) in streams.iter().take(SLOTS).enumerate() {
             if let Some((at, row)) = s.latest(now, freshness(period)) {
                 members |= 1 << i;

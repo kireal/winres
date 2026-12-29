@@ -21,7 +21,7 @@ pub(super) struct Board {
     at: Option<Instant>,
     changed: Option<Instant>,
     pub(super) ranked: Vec<Ranked>,
-    pub(super) ranked_hosts: u16,
+    pub(super) ranked_hosts: u32,
 }
 
 impl Board {
@@ -101,7 +101,7 @@ impl Board {
             let lists: Vec<_> = peers.iter().map(|peer| peer.watch.processes()).collect();
             let mut all = vec![self.local_top.as_slice()];
             all.extend(lists.iter().map(|list| list.as_deref().unwrap_or_default()));
-            self.ranked_hosts = all.iter().enumerate().fold(0u16, |mask, (i, entries)| {
+            self.ranked_hosts = all.iter().enumerate().fold(0u32, |mask, (i, entries)| {
                 if entries.is_empty() {
                     mask
                 } else {
@@ -122,7 +122,7 @@ impl View {
             .map_or("This PC", |peer| peer.watch.host.name())
     }
 
-    pub(super) fn contributors(&self, mask: u16) -> String {
+    pub(super) fn contributors(&self, mask: u32) -> String {
         // Coverage bits keep original slot numbers, including holes for
         // excluded guests and hosts disconnected earlier in the list.
         (0..=self.peers.len())
@@ -346,46 +346,45 @@ impl Display<'_> {
             );
         }
     }
+}
 
-    fn tasks(&self, ui: &Ui, area: Rect) -> Option<usize> {
+impl View {
+    pub(in crate::ui) fn top_processes(&self, ui: &Ui, area: Rect) -> Option<usize> {
         let p = &ui.painter().with_clip_rect(area.expand(1.));
-        panel(p, area, EDGE, PANEL);
         let r = area.shrink2(vec2(14., 9.));
-        let board = &self.view.board;
+        let board = &self.board;
         let x = r.left();
         let y = r.top() + 14.;
-        Glyph::Task.paint(p, pos2(x + 10., y), 20., VIOLET);
-        let title = left(p, x + 28., y, "TOP PROCESSES", pixel(22.), BRIGHT);
         let coverage = board.ranked_hosts.count_ones();
-        let count = self.view.coverage().1;
-        if coverage as usize != count {
-            let header = rect(
-                title.right() + 4.,
-                y - 10.,
-                r.right() - title.right() - 4.,
-                20.,
-            );
-            fit(
-                p,
-                header,
-                &format!("{coverage}/{count} hosts"),
-                mono(12.),
-                GOLD,
-                true,
-            );
-        }
-        let end = r.right();
-        let cpu = end - if r.width() > 375. { 116. } else { 88. };
-        let h = y + 26.;
-        left(p, x, h, "Process / Host", sans(12.), MUTED);
-        right(p, cpu, h, "Swarm CPU", sans(12.), MUTED);
-        right(p, end, h, "Memory", sans(12.), MUTED);
-        ui.interact(r.with_max_y(h+8.),ui.scope_id().with("rank-hint"),Sense::hover())
+        let count = self.coverage().1;
+        let end = r.right() - 11.;
+        let cpu = end - 89.;
+        let h = y + 33.5;
+        let label = if coverage as usize != count {
+            format!("Process  ·  {coverage}/{count} hosts")
+        } else {
+            "Process / Host".to_owned()
+        };
+        fit(
+            p,
+            rect(x + 3., h - 10., cpu - x - 80., 20.),
+            &label,
+            sans(11.5),
+            if coverage as usize != count {
+                GOLD
+            } else {
+                MUTED
+            },
+            false,
+        );
+        right(p, cpu, h, "Swarm CPU", sans(11.5), MUTED);
+        right(p, end, h, "RAM", sans(11.5), MUTED);
+        ui.interact(r.with_min_y(h-10.).with_max_y(h+8.),ui.scope_id().with("rank-hint"),Sense::hover())
           .on_hover_text("CPU shows the share of total Swarm capacity. Close readings keep their order. Memory uses the local footprint or remote resident size. Click a row to inspect its host.");
         let top = h + 14.;
         hline(p, x, top, r.width(), EDGE);
         if board.ranked.is_empty() {
-            let msg = if self.view.paused {
+            let msg = if self.paused {
                 "Resume to see processes."
             } else if board.totals.coverage.active == 0 {
                 "Waiting for live hosts…"
@@ -406,9 +405,9 @@ impl Display<'_> {
             if i > 0 {
                 hline(p, x, row.top(), row.width(), LINE);
             }
-            let label = rect(x, y - 20., cpu - x - 61., 20.);
-            fit(p, label, &task.name, sans(14.), BRIGHT, false);
-            let host = self.view.host_name(item.host);
+            let label = rect(x + 3., y - 20., cpu - x - 84., 20.);
+            crate::ui::activity::name(p, label, &task.name, BRIGHT);
+            let host = self.host_name(item.host);
             let location = format!("{host}  ·  {}", task.pid);
             fit(
                 p,
@@ -453,14 +452,14 @@ impl Display<'_> {
 }
 
 impl View {
-    pub fn overview(
+    pub fn overview_graphs(
         &self,
         ui: &Ui,
         panels: Rect,
         gap: f32,
         seconds: u64,
         tween: f32,
-    ) -> Option<usize> {
+    ) -> Rect {
         let display = Display {
             view: self,
             window: seconds,
@@ -483,14 +482,23 @@ impl View {
             display.graph(ui, rect(x, panels.top(), w, upper), a);
             display.graph(ui, rect(x, next, w, panels.bottom() - next), b);
         }
-        display.tasks(ui, panels.with_min_x(panels.right() - right))
+        panels.with_min_x(panels.right() - right)
+    }
+
+    pub(in crate::ui) fn tree_ranking(&self) -> (Totals, &[Ranked]) {
+        let totals = if self.paused {
+            Totals::default()
+        } else {
+            self.fresh_totals(self.byte_revision(false).3)
+        };
+        (totals, &self.board.ranked)
     }
 }
 
 impl View {
-    pub(in crate::ui) fn byte_revision(&self, private: bool) -> (u64, bool, bool, u16) {
+    pub(in crate::ui) fn byte_revision(&self, private: bool) -> (u64, bool, bool, u32) {
         let now = Instant::now();
-        let valid = self.peers.iter().enumerate().fold(1u16, |mask, (i, peer)| {
+        let valid = self.peers.iter().enumerate().fold(1u32, |mask, (i, peer)| {
             if !peer.watch.nested && peer.data(now, self.paused).is_some() {
                 mask | (1 << (i + 1))
             } else {
@@ -500,7 +508,7 @@ impl View {
         (self.board.revision, self.paused, private, valid)
     }
 
-    pub(super) fn fresh_totals(&self, valid: u16) -> Totals {
+    pub(super) fn fresh_totals(&self, valid: u32) -> Totals {
         // A pause or disconnect may precede the next aggregate frame. Never
         // revive a delayed host from the dashboard’s frozen totals.
         if self.board.totals.coverage.active & !valid == 0 {
@@ -525,7 +533,7 @@ impl View {
         let mut sum = None;
         let mut hosts = 0;
         let mut account = |host, tasks: &[TopProcess]| {
-            if totals.coverage.cpu & (1u16 << host) == 0 || tasks.is_empty() {
+            if totals.coverage.cpu & (1u32 << host) == 0 || tasks.is_empty() {
                 return;
             }
             hosts += 1;
