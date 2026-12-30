@@ -4,6 +4,57 @@ const inspector = (() => {
   "use strict";
   const $ = id => document.getElementById(id);
   const page = $("inspect"), cards = $("cards");
+  const presets=Object.fromEntries(WinResPresets.map(pack=>[pack.id,pack]));
+  const voices={
+    byte:  {recap:"Recap", intro:"", peak:" jumped to "},
+    vega:  {recap:"Briefing", intro:"Systems check. ", peak:" spike detected at "},
+    riff:  {recap:"Highlights", intro:"Here’s the mix. ", peak:" hit a high of "},
+    skye:  {recap:"Summary", intro:"Here’s what I noticed. ", peak:" climbed to "},
+    quill: {recap:"Overview", intro:"Here’s the overview. ", peak:" peaked at "}
+  };
+  let guide;
+  const artwork=[];
+  function preview(bytes, fallback) {
+    if (!Array.isArray(bytes) || !bytes.length || bytes.length>262144) return fallback;
+    const url=URL.createObjectURL(new Blob([Uint8Array.from(bytes)],{type:"image/png"}));
+    artwork.push(url);
+    return 'url("'+url+'")';
+  }
+  function appearance(id, revision="", local) {
+    const root=document.documentElement;
+    const theme=Object.hasOwn(presets,id)?id:"night";
+    if (root.dataset.theme===theme && (root.dataset.revision||"")===revision) return;
+    const base=presets[theme];
+    // Only public, bundled artwork has a route. An authenticated snapshot
+    // supplies hex values, plain text and decoded image previews for a pack.
+    for (const url of artwork.splice(0)) URL.revokeObjectURL(url);
+    root.dataset.theme=theme;
+    if (local) root.dataset.revision=revision;
+    else delete root.dataset.revision;
+    root.dataset.graphs=local?.graphs||base.graphs;
+    const portrait=local?.guide || base.guide;
+    const source=WinResPresets.find(p=>p.guide.voice===portrait.voice) || base;
+    guide={...voices[source.guide.voice], ...portrait};
+    if (!local) guide.waiting=guide.waiting.replaceAll("{name}",guide.name);
+    for (const role of Object.keys(base.colors)) {
+      const color=local?.colors[role];
+      root.style.setProperty("--"+role.replaceAll("_","-"),
+        /^#[0-9a-f]{6}$/i.test(color)?color:base.colors[role]);
+    }
+    const stock=name=>'url("/'+name+'")';
+    const sky=base.header?stock(base.header):"none";
+    root.style.setProperty("--sky",preview(local?.header,sky));
+    root.style.setProperty("--portrait",preview(local?.portrait,stock(source.guide.portrait)));
+    root.style.setProperty("--mark",preview(local?.mark,"var(--portrait)"));
+    root.dataset.frames=String(guide.frames);
+    root.toggleAttribute("data-mark",!!local?.mark);
+    root.toggleAttribute("data-header",!!local?.header);
+    $("guide").textContent=theme==="cascade" || theme==="studio"?guide.name:guide.name.toUpperCase();
+    page.querySelector(".scene").setAttribute("aria-label",guide.name);
+    $("prompts").firstElementChild.textContent=guide.recap;
+    document.querySelector('meta[name="theme-color"]').content=getComputedStyle(root).getPropertyValue("--header").trim();
+  }
+  appearance("night");
   const spec = {
     cpu: ["CPU", [1], "%", "M5 5h14v14H5z M9 9h6v6H9z M8 2v3m4-3v3m4-3v3M8 19v3m4-3v3m4-3v3M2 8h3m-3 4h3m-3 4h3m14-8h3m-3 4h3m-3 4h3"],
     memory: ["Memory", [2], "%", "M2 5h20v12H2z M6 9v4m4-4v4m4-4v4m4-4v4M5 17v3m5-3v3m4-3v3m5-3v3"],
@@ -82,9 +133,15 @@ const inspector = (() => {
       heading.querySelector("b").textContent = title;
       icon(heading.querySelector("span"),path);
       heading.onclick = () => {
+        if (!heading.isConnected || !data) return;
         detail = detail ? undefined : key;
         clearCursor(); build(); render();
-        cards.querySelector("." + key + " .heading")?.focus({preventScroll:true});
+        const target = cards.querySelector("." + key);
+        target.querySelector(".heading").focus({preventScroll:true});
+        // A lower row becomes the first row in detail. Keep its Back
+        // control clear of the sticky toolbar and show the card on return.
+        if (detail) page.parentElement.scrollTop=0;
+        else target.scrollIntoView({block:"nearest"});
       };
       const canvas = node.querySelector("canvas");
       canvas.setAttribute("aria-label",title + " history. Use left and right arrows to inspect, Escape to resume.");
@@ -97,8 +154,7 @@ const inspector = (() => {
       canvas.onpointercancel = resume;
       canvas.onkeydown = e => step(e,key);
       cards.append(node);
-      const style = getComputedStyle(node);
-      return {cols,key,canvas, colors:[style.getPropertyValue("--color").trim(),style.getPropertyValue("--other").trim()],
+      return {cols,key,canvas,
         side:node.querySelector("small"), values:node.querySelector(".values").children, axis:node.querySelector(".axis").children};
     });
   }
@@ -136,11 +192,11 @@ const inspector = (() => {
     const bounds = canvas.getBoundingClientRect();
     const x=e.clientX-bounds.left, y=e.clientY-bounds.top;
     const box=models.find(m=>m.key===key)?.cache;
-    const burst=WinResCharts.burstAt(box,x,y,e.type==="pointerdown");
+    const peak=WinResCharts.burstAt(box,x,y,e.type==="pointerdown")??WinResCharts.capAt(box,x,y);
     const fraction=Math.max(0,Math.min(1,(x-2)/(bounds.width-4)));
     const touch=e.pointerType !== "mouse";
-    seek(key,burst??(1-fraction)*range*1000,touch);
-    if (cursor && burst!==undefined && touch && e.type==="pointerdown") {
+    seek(key,peak??(1-fraction)*range*1000,touch);
+    if (cursor && peak!==undefined && touch && e.type==="pointerdown") {
       cursor.hold={id:e.pointerId,x:e.clientX,y:e.clientY};
     }
   }
@@ -227,14 +283,14 @@ const inspector = (() => {
     const m=view(), row=current(m);
     let text, pose=0;
     $("resume").hidden=!cursor;
-    $("topic").textContent=cursor?localTime(cursor.at):machine<0?"Swarm guide":"Activity guide";
+    $("topic").textContent=cursor?localTime(cursor.at):machine<0?"Swarm guide":guide.role;
     if (cursor) {
       const cols=spec[cursor.key][1];
       const p=cursor.row;
       const peak=m.plot.bursts.find(([col,age])=>cols.includes(col) && Math.abs(m.plot.stamp-age-cursor.at)<3);
       if (!p || cols.every(col=>!number(p[col]))) text="I have no reading here. Slide along the graph to find a measured point.";
       else if (peak && number(p[peak[0]])) {
-        text=names[peak[0]]+" jumped to "+value(peak[0],p[peak[0]])+". Nearby quiet readings were around "+value(peak[0],peak[2])+".";
+        text=names[peak[0]]+guide.peak+value(peak[0],p[peak[0]])+". Nearby quiet readings were around "+value(peak[0],peak[2])+".";
         pose=3;
       } else {
         text=cols.map(col=>names[col]+" "+value(col,p[col])).join(" · ")+".";
@@ -242,12 +298,15 @@ const inspector = (() => {
         if (!cols.includes(2) && number(p[2])) text+=" Memory was at "+percent(p[2])+".";
         pose=1;
       }
+    } else if (machine===0 && !row) {
+      text=guide.waiting;
+      pose=2;
     } else if (!m.live || !row) {
       text=m.state==="Not monitoring"?"Swarm monitoring is off on the PC. I can only show measurements the PC is already collecting.":"Waiting for "+m.name+" to report. Unavailable readings are left blank.";
       pose=2;
     } else if (data.paused) {
       text="Sampling is paused on the PC. You can still inspect the last graph readings.";
-      pose=2;
+      pose=4;
     } else if (topic==="apps") {
       const leader=m.tasks[0], host=data.hosts[leader?.host];
       text=leader ? leader.name+(host?" on "+host.name:"")+" leads the sampled processes at "+percent(leader.cpu)+(machine<0?" of Swarm CPU. "+data.process_hosts+" of "+data.coverage[4]+" hosts reported processes.":" of this host’s CPU.") : "No fresh process list is available for this view.";
@@ -260,7 +319,7 @@ const inspector = (() => {
       const free=number(row[1]) && number(m.cores) ? ((100-row[1])*m.cores/100).toFixed(1) : null;
       const spare=m.memory ? bytes(Math.max(0,m.memory[1]-m.memory[0])) : null;
       const coverage=machine<0?m.chip+" reporting. ":m.guest?"Guest excluded from Swarm totals. ":"";
-      text=coverage+"CPU "+percent(row[1])+(free?", about "+free+" cores free":"")+". "+(spare?spare+" of memory available.":"Memory "+percent(row[2])+".");
+      text=guide.intro+coverage+"CPU "+percent(row[1])+(free?", about "+free+" cores free":"")+". "+(spare?spare+" of memory available.":"Memory "+percent(row[2])+".");
       if (row[1]>85 || row[2]>90) pose=3;
     }
     const scene=page.querySelector(".scene");
@@ -406,7 +465,6 @@ const inspector = (() => {
     let peak=b?1:100;
     select("metric","metric",r.key);
     tracks.className=r.key;
-    const color=getComputedStyle(tracks).getPropertyValue("--color").trim();
     while (tracks.children.length>hosts.length) tracks.lastChild.remove();
     r.lanes=hosts.map((host,i)=>{
       const points=[];
@@ -435,7 +493,7 @@ const inspector = (() => {
       }
       node.firstChild.textContent=node.firstChild.title=host.name;
       return {host,plot:{stamp:r.end,points,bursts:[]},canvas:node.children[1],
-        output:node.lastChild,cols:[1],colors:[color]};
+        output:node.lastChild,cols:[1]};
     });
     r.format=b?rate:percent;
     for (const lane of r.lanes) lane.plot.sharedMax=peak;
@@ -541,6 +599,7 @@ const inspector = (() => {
   }
   function update(next) {
     const first=!data;
+    appearance(next.theme, next.theme_revision, next.appearance);
     // A saved slot can move or be reused. Follow only the same in-memory
     // peer and leave the detail if it was removed, regardless of its label.
     const selected=!first && machine>0;
@@ -566,6 +625,7 @@ const inspector = (() => {
     clearCursor();
     if (!data) return;
     data=priorStamp=lastLines=undefined;
+    appearance("night");
     models=[];
     page.hidden=true;
     cards.replaceChildren();

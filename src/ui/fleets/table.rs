@@ -77,6 +77,7 @@ impl Table {
     }
 
     fn filters(&mut self, ui: &Ui, r: Rect, f: &Snapshot, s: &Summary) -> f32 {
+        let pal = palette(ui.ctx());
         // Two digits cover all 32 worker slots. Keep every state at the
         // same x coordinate when a host expires or a count returns to zero.
         use State::*;
@@ -107,15 +108,15 @@ impl Table {
             let response = click(ui, area, ("fleet-state", filter));
             let p = ui.painter();
             let tint = if self.filter == filter {
-                field(p, area, rgb(0x317869), rgb(0x163a3a));
-                MINT
+                field(p, area, pal.active_edge, pal.active_bg);
+                pal.accent
             } else if response.hovered() || response.has_focus() {
-                field(p, area, EDGE, RAISED);
-                BRIGHT
+                field(p, area, pal.edge, pal.raised);
+                pal.bright
             } else if count == 0 {
-                DIM
+                pal.dim
             } else {
-                INK
+                pal.text
             };
             center(
                 p,
@@ -142,10 +143,11 @@ impl Table {
         s: &Summary,
         now: u64,
     ) {
+        let pal = palette(ui.ctx());
         let y = self.filters(ui, r, f, s);
         let p = ui.painter();
         let head = rect(r.left(), y, r.width(), 32.);
-        fill(p, head, RAISED);
+        fill(p, head, pal.raised);
         let cells = columns(head);
         for (cell, (column, title)) in cells.iter().zip([
             (Column::Worker, "Worker"),
@@ -163,7 +165,11 @@ impl Table {
                 cell.center().y,
                 title,
                 sans(13.),
-                if active || res.hovered() { BRIGHT } else { INK },
+                if active || res.hovered() {
+                    pal.bright
+                } else {
+                    pal.text
+                },
             );
             if active {
                 let icon = if self.descending {
@@ -171,8 +177,19 @@ impl Table {
                 } else {
                     Glyph::Up
                 };
-                icon.paint(p, pos2(text.right() + 12., text.center().y), 10., VIOLET);
-                hline(p, cell.left(), cell.bottom() - 1., cell.width(), VIOLET);
+                icon.paint(
+                    p,
+                    pos2(text.right() + 12., text.center().y),
+                    10.,
+                    pal.secondary,
+                );
+                hline(
+                    p,
+                    cell.left(),
+                    cell.bottom() - 1.,
+                    cell.width(),
+                    pal.secondary,
+                );
             }
             if res.clicked() {
                 self.descending = if active {
@@ -196,7 +213,7 @@ impl Table {
                     "No workers match this filter."
                 },
                 sans(15.),
-                MUTED,
+                pal.muted,
             );
             return;
         }
@@ -239,18 +256,23 @@ fn columns(r: Rect) -> [Rect; 6] {
 }
 
 fn draw(ui: &Ui, area: Rect, f: &Snapshot, w: &Worker, now: u64) {
+    let pal = palette(ui.ctx());
     let p = ui.painter();
     let at = f.worker_time(w);
     let fresh = f.worker_fresh(w, now);
     let active = fresh && w.state == State::Running;
-    let tint = if fresh { color(w.state) } else { MUTED };
+    let tint = if fresh {
+        color(w.state).color(&pal)
+    } else {
+        pal.muted
+    };
     let res = ui.interact(area, ui.scope_id().with(&w.id), Sense::hover());
     if res.hovered() {
-        fill(p, area, blend(PANEL, tint, 0.08));
+        fill(p, area, blend(pal.panel, tint, 0.08));
     }
     let [who, state, progress, cpu, ram, since] = columns(area);
     let y = area.center().y;
-    hline(p, area.left(), area.bottom() - 1., area.width(), LINE);
+    hline(p, area.left(), area.bottom() - 1., area.width(), pal.line);
     let label = |r: Rect, dy: f32, text: &str, font: FontId, color| {
         fit(
             p,
@@ -262,10 +284,10 @@ fn draw(ui: &Ui, area: Rect, f: &Snapshot, w: &Worker, now: u64) {
         );
     };
     if let Some(title) = &w.label {
-        label(who, -9., title, sans(14.), BRIGHT);
-        label(who, 10., &w.id, mono(11.5), MUTED);
+        label(who, -9., title, sans(14.), pal.bright);
+        label(who, 10., &w.id, mono(11.5), pal.muted);
     } else {
-        label(who, 0., &w.id, mono(12.5), BRIGHT);
+        label(who, 0., &w.id, mono(12.5), pal.bright);
     }
     fill(p, rect(state.left(), y - 3., 6., 6.), tint);
     label(
@@ -275,14 +297,14 @@ fn draw(ui: &Ui, area: Rect, f: &Snapshot, w: &Worker, now: u64) {
         sans(12.5),
         tint,
     );
-    let value = if active { INK } else { MUTED };
+    let value = if active { pal.text } else { pal.muted };
     if let Some(progress_pct) = w.progress_pct {
         label(
             progress,
             -8.,
             &format!("{progress_pct:.0}%"),
             mono(13.),
-            if fresh { BRIGHT } else { MUTED },
+            if fresh { pal.bright } else { pal.muted },
         );
         segmented(
             p,
@@ -292,7 +314,7 @@ fn draw(ui: &Ui, area: Rect, f: &Snapshot, w: &Worker, now: u64) {
             6.,
         );
     } else {
-        label(progress, 0., fmt::DASH, mono(13.), MUTED);
+        label(progress, 0., fmt::DASH, mono(13.), pal.muted);
     }
     label(
         cpu,
@@ -300,13 +322,13 @@ fn draw(ui: &Ui, area: Rect, f: &Snapshot, w: &Worker, now: u64) {
         &fmt::percent(w.cpu_pct),
         mono(13.),
         if active && w.cpu_pct.is_some() {
-            MINT
+            pal.accent
         } else {
-            MUTED
+            pal.muted
         },
     );
     if let Some(n) = w.cpus {
-        label(cpu, 10., &format!("{n} vCPU"), sans(11.5), MUTED);
+        label(cpu, 10., &format!("{n} vCPU"), sans(11.5), pal.muted);
     }
     if let Some([used, total]) = w.reading().memory {
         label(ram, -8., &fmt::pair(used, total), mono(12.), value);
@@ -314,24 +336,24 @@ fn draw(ui: &Ui, area: Rect, f: &Snapshot, w: &Worker, now: u64) {
             p,
             rect(ram.left(), y + 6., ram.width() - 13., 7.),
             percent(used, total).unwrap_or_default(),
-            if active { BLUE } else { MUTED },
+            if active { pal.memory } else { pal.muted },
             6.,
         );
     } else {
         let text = w
             .total_ram_bytes
             .map_or_else(|| fmt::DASH.to_owned(), |n| format!("— / {}", fmt::gb(n)));
-        label(ram, 0., &text, mono(12.), MUTED);
+        label(ram, 0., &text, mono(12.), pal.muted);
     }
     label(
         since,
         if fresh { 0. } else { -9. },
         &age(at, now),
         mono(12.),
-        if fresh { INK } else { GOLD },
+        if fresh { pal.text } else { pal.warning },
     );
     if !fresh {
-        label(since, 10., "Stale", sans(12.), GOLD);
+        label(since, 10., "Stale", sans(12.), pal.warning);
     }
     res.on_hover_text(format!(
         "{} · {}\nLast reported {} local",

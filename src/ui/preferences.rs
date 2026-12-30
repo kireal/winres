@@ -1,6 +1,6 @@
 //! Local display preferences only. Process names, filters, measurements and
 //! window contents never enter this file. Snapshots don't read or save it.
-use super::{CADENCES, WINDOWS};
+use super::{CADENCES, Skin, ThemeKey, WINDOWS, tiles::Tiles};
 use crate::process::{Column, Sort};
 use std::{
     fs, io,
@@ -38,6 +38,8 @@ impl MonitoringSave {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Preferences {
+    pub theme: ThemeKey,
+    pub tiles: Tiles,
     pub millis: u64,
     pub history: u64,
     pub recording: crate::archive::Mode,
@@ -74,6 +76,8 @@ pub(super) fn system_motion() -> bool {
 impl Default for Preferences {
     fn default() -> Self {
         Self {
+            theme: ThemeKey::default(),
+            tiles: Tiles::default(),
             millis: 1000,
             history: 60,
             recording: crate::archive::Mode::default(),
@@ -95,6 +99,28 @@ impl Default for Preferences {
 fn location() -> Option<PathBuf> {
     Some(crate::support_dir().ok()?.join("preferences.ini"))
 }
+
+impl ThemeKey {
+    /// Reading a theme for an agent must distinguish a new profile from
+    /// an inaccessible one. In particular a dry run never creates a file.
+    pub(crate) fn saved() -> Result<Self, &'static str> {
+        let path = location().ok_or("Cannot find WinRes settings.")?;
+        match Preferences::read(&path) {
+            Ok(prefs) => Ok(prefs.theme),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(_) => Err("Cannot read saved WinRes settings."),
+        }
+    }
+
+    pub(crate) fn save(self) -> Result<bool, &'static str> {
+        Preferences::save_settings(&crate::control::settings::Request {
+            settings: crate::control::settings::Operation::Configure,
+            theme: Some(self),
+            ..Default::default()
+        })
+    }
+}
+
 impl Preferences {
     fn parse(text: &str) -> Self {
         let mut p = Self::default();
@@ -104,6 +130,16 @@ impl Preferences {
             };
             let val = val.trim();
             match key.trim() {
+                "tiles" => p.tiles = Tiles::parse(val).unwrap_or(p.tiles),
+                // A damaged or temporarily absent pack must not erase the
+                // saved ID when an unrelated setting is written.
+                "theme" => {
+                    p.theme = val
+                        .strip_prefix("local:")
+                        .and_then(ThemeKey::parse)
+                        .or_else(|| Skin::parse(val).map(Into::into))
+                        .unwrap_or(p.theme);
+                }
                 "interval_ms" => {
                     p.millis = val
                         .parse()
@@ -167,7 +203,14 @@ impl Preferences {
     }
     fn encode(&self) -> String {
         format!(
-            "interval_ms={}\nhistory_s={}\nrecording={}\nbackground_swarm={}\nlocal_containers={}\nviewer_port={}\nviewer_host={}\ngpu_sensors={}\nmotion={}\nbyte_reactions={}\nbyte={}\nlookback_s={}\ngroup={}\npin={}\nsort={}\ndescending={}\n",
+            "theme={}{}\ntiles={}\ninterval_ms={}\nhistory_s={}\nrecording={}\nbackground_swarm={}\nlocal_containers={}\nviewer_port={}\nviewer_host={}\ngpu_sensors={}\nmotion={}\nbyte_reactions={}\nbyte={}\nlookback_s={}\ngroup={}\npin={}\nsort={}\ndescending={}\n",
+            if matches!(self.theme, ThemeKey::Local(_)) {
+                "local:"
+            } else {
+                ""
+            },
+            self.theme.key(),
+            self.tiles.encode(),
             self.millis,
             self.history,
             self.recording.label(),
@@ -241,6 +284,9 @@ impl Preferences {
     }
 
     pub fn apply_settings(&mut self, r: &crate::control::settings::Request) {
+        if let Some(v) = r.theme {
+            self.theme = v;
+        }
         if let Some(v) = r.interval_ms {
             self.millis = v;
         }
@@ -258,8 +304,14 @@ impl Preferences {
         }
     }
 
-    pub fn save_settings(r: &crate::control::settings::Request) -> Result<(), &'static str> {
-        Self::update(|p| p.apply_settings(r))
+    pub fn save_settings(r: &crate::control::settings::Request) -> Result<bool, &'static str> {
+        let mut changed = false;
+        Self::update(|p| {
+            let before = p.clone();
+            p.apply_settings(r);
+            changed = *p != before;
+        })?;
+        Ok(changed)
     }
 
     pub fn save_local_containers(on: bool) -> Result<(), &'static str> {
@@ -297,6 +349,8 @@ impl Preferences {
             };
         }
         merge!(
+            theme,
+            tiles,
             millis,
             history,
             sensors,
@@ -369,11 +423,88 @@ mod tests {
     fn unrecognized_settings_do_not_change_defaults() {
         assert_eq!(
             Preferences::parse(
-                "interval_ms=0\nhistory_s=-8\ngpu_sensors=e\ngrouping=1\nsort=TDP\n"
+                "theme=missing\ninterval_ms=0\nhistory_s=-8\ngpu_sensors=e\ngrouping=1\nsort=TDP\n"
             ),
             Preferences::default()
         );
     }
+    #[test]
+    fn guide_starts_visible_and_respects_saved_visibility_across_themes() {
+        assert!(Preferences::default().byte);
+        assert!(Preferences::parse("interval_ms=5000\n").byte);
+        for visible in [false, true] {
+            let mut prefs = Preferences::parse(&format!("byte={visible}\n"));
+            for theme in Skin::ALL {
+                prefs.apply_settings(&crate::control::settings::Request {
+                    theme: Some(theme.into()),
+                    ..Default::default()
+                });
+                prefs = Preferences::parse(&prefs.encode());
+                assert_eq!(prefs.byte, visible);
+            }
+        }
+    }
+
+    #[test]
+    fn retired_theme_falls_back_without_losing_the_dashboard() {
+        let saved =
+            "tiles=-gpu:S,cpu:L,disk:M,network:L,power:M,memory:S\nbyte=false\nhistory_s=900\n";
+        let prefs = Preferences::parse(&format!("theme=terminal\n{saved}"));
+        assert_eq!(prefs.theme, Skin::Night.into());
+        assert_eq!(prefs, Preferences::parse(saved));
+        assert_eq!(prefs.history, 900);
+        assert!(!prefs.byte);
+        assert_ne!(prefs.tiles, Tiles::default());
+        assert_eq!(Preferences::parse(&prefs.encode()), prefs);
+    }
+
+    #[test]
+    fn theme_round_trips_and_only_an_explicit_change_wins_the_merge() {
+        let legacy = Preferences::parse("interval_ms=5000\nbyte=false\n");
+        assert_eq!(legacy.theme, Skin::Night.into());
+        for theme in Skin::ALL {
+            let mut disk = legacy.clone();
+            disk.apply_settings(&crate::control::settings::Request {
+                theme: Some(theme.into()),
+                ..Default::default()
+            });
+            let mut closing = legacy.clone();
+            closing.history = 900;
+            disk.merge_display(&legacy, &closing);
+            assert_eq!(disk.theme, theme.into());
+            assert_eq!(Preferences::parse(&disk.encode()), disk);
+            closing.theme = Skin::Expanse.into();
+            disk.merge_display(&legacy, &closing);
+            assert_eq!(disk.theme, Skin::Expanse.into());
+            assert_eq!(disk.history, 900);
+            assert_eq!(disk.millis, 5000);
+            assert!(!disk.byte);
+        }
+    }
+    #[test]
+    fn layout_merges_independently_of_theme_and_cli_settings() {
+        let initial = Preferences::default();
+        let layout = Preferences::parse("tiles=-gpu:S,cpu:L,disk:M,network:L,power:M,memory:S");
+        assert_ne!(layout.tiles, initial.tiles);
+        let mut changed = initial.clone();
+        changed.apply_settings(&crate::control::settings::Request {
+            theme: Some(Skin::Winamp.into()),
+            interval_ms: Some(500),
+            ..Default::default()
+        });
+        for (mut disk, closing) in [(layout.clone(), &changed), (changed.clone(), &layout)] {
+            disk.merge_display(&initial, closing);
+            assert_eq!(disk.tiles, layout.tiles);
+            assert_eq!(disk.theme, Skin::Winamp.into());
+            assert_eq!(disk.millis, 500);
+            assert_eq!(Preferences::parse(&disk.encode()), disk);
+        }
+        assert_eq!(
+            Preferences::parse("tiles=cpu:S,cpu:L\ninterval_ms=500").tiles,
+            initial.tiles
+        );
+    }
+
     #[test]
     fn every_graph_range_is_saved_independently_of_byte() {
         for seconds in WINDOWS {

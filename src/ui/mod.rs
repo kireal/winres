@@ -1,5 +1,7 @@
 mod activity;
 mod agents;
+mod analyzer;
+mod appearance;
 mod byte;
 mod chart;
 mod containers;
@@ -13,10 +15,14 @@ mod reader;
 mod report;
 use preferences::Preferences;
 mod settings;
+mod studio;
 mod style;
 mod swarm;
 mod table;
 mod tabs;
+pub(crate) mod theme;
+mod tiles;
+pub(crate) use theme::{Key as ThemeKey, Skin};
 #[cfg(test)]
 mod tests;
 mod tray;
@@ -40,15 +46,13 @@ use std::{
 use style::*;
 use table::Table;
 
-const LOGO: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/mascot.rgba"));
-const SKYLINE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/skyline.rgba"));
 pub(crate) const CADENCES: [u64; 4] = [500, 1000, 2000, 5000];
 const WINDOWS: [u64; 6] = [30, 60, 300, 900, 1800, crate::history::MAX_SECONDS];
 const RANGE_WIDTH: f32 = WINDOWS.len() as f32 * 45.;
 
 pub fn window_icon() -> IconData {
     IconData {
-        rgba: LOGO.to_vec(),
+        rgba: include_bytes!(concat!(env!("OUT_DIR"), "/mascot.rgba")).to_vec(),
         width: 96,
         height: 96,
     }
@@ -61,7 +65,7 @@ enum Dialog {
     Agents,
     Fleets,
     Tree,
-    Recording,
+    Recording { from_settings: bool },
     Viewer,
     Machine(usize),
     Instrument(Instrument),
@@ -94,6 +98,9 @@ fn saves_view_preferences(view: &str) -> bool {
 }
 
 pub struct App {
+    theme: std::sync::Arc<theme::Design>,
+    theme_picker: Option<appearance::Picker>,
+    theme_error: Option<&'static str>,
     monitor: Monitor,
     recorder: crate::archive::Recorder,
     viewer: web::Viewer,
@@ -104,6 +111,8 @@ pub struct App {
     last_read: Option<Instant>,
     waiting_since: Option<Instant>,
     preferences: Option<Preferences>,
+    tiles: tiles::Tiles,
+    tile_editor: Option<tiles::Editor>,
     motion_override: Option<bool>,
     motion: bool,
     reactions_override: Option<bool>,
@@ -132,10 +141,27 @@ pub struct App {
     wsl_running: bool,
     byte: byte::Byte,
     dialog: Option<Dialog>,
-    logo: TextureHandle,
-    panorama: TextureHandle,
+    artwork: appearance::Artwork,
     capture: Option<Capture>,
     hide_requested: bool,
+}
+
+fn title_drag(ui: &Ui, area: Rect, index: usize) {
+    if !area.is_positive() {
+        return;
+    }
+    let drag = ui.interact(
+        area,
+        ui.scope_id().with(("title-bar", index)),
+        Sense::click_and_drag(),
+    );
+    if drag.double_clicked() {
+        let maxed = ui.input(|i| i.viewport().maximized.unwrap_or(false));
+        ui.ctx()
+            .send_viewport_cmd(ViewportCommand::Maximized(!maxed));
+    } else if drag.drag_started() {
+        ui.ctx().send_viewport_cmd(ViewportCommand::StartDrag);
+    }
 }
 
 impl App {
@@ -148,17 +174,31 @@ impl App {
         options: Launch,
         start: impl FnOnce(egui::Context, Schedule, crate::archive::Sink) -> std::io::Result<Monitor>,
     ) -> std::io::Result<Self> {
-        configure(ctx);
         ctx.options_mut(|o| o.zoom_with_keyboard = false);
-        let load = |id, dimensions, bytes| {
-            ctx.load_texture(
-                id,
-                ColorImage::from_rgba_unmultiplied(dimensions, bytes),
-                TextureOptions::NEAREST,
-            )
+        // Claim the per-profile pipe before loading preferences so a theme
+        // command during startup can queue for this window.
+        let control = options
+            .snapshot
+            .is_none()
+            .then(|| crate::control::Control::start(ctx).ok())
+            .flatten();
+        let mut prefs = if options.snapshot.is_some() {
+            Preferences::default()
+        } else {
+            Preferences::load()
         };
-        let preferences = options.snapshot.is_none().then(Preferences::load);
-        let prefs = preferences.clone().unwrap_or_default();
+        // A launch override becomes the initial value for this window. The
+        // display merge will only save a subsequent change made in Settings.
+        let selected = options.theme.unwrap_or(prefs.theme);
+        let (theme, theme_error) = match selected.load() {
+            Ok(design) => (design, None),
+            Err(_) => (
+                Skin::default().design(),
+                Some("Saved theme unavailable. Using Night Pixel."),
+            ),
+        };
+        prefs.theme = theme.key;
+        theme.install(ctx);
         let schedule = Schedule {
             paused: false,
             millis: prefs.millis,
@@ -181,7 +221,9 @@ impl App {
             "settings" => Some(Dialog::Settings),
             "swarm-settings" => Some(Dialog::Swarm),
             "licenses" => Some(Dialog::Licenses),
-            "history" => Some(Dialog::Recording),
+            "history" => Some(Dialog::Recording {
+                from_settings: false,
+            }),
             "report" => Some(Dialog::Report),
             "agents" => Some(Dialog::Agents),
             "fleets" | "fleet-tree" | "fleet-launchers" | "fleet-tasks" => Some(Dialog::Fleets),
@@ -190,7 +232,7 @@ impl App {
             name => Instrument::ALL
                 .iter()
                 .find(|i| {
-                    i.style()
+                    i.style(&theme)
                         .0
                         .split_whitespace()
                         .next()
@@ -210,12 +252,10 @@ impl App {
             byte.open_patterns();
         }
         let recorder = crate::archive::Recorder::new(options.snapshot.is_none(), prefs.recording);
-        let control = options
-            .snapshot
-            .is_none()
-            .then(|| crate::control::Control::start(ctx).ok())
-            .flatten();
         Ok(Self {
+            theme,
+            theme_error,
+            theme_picker: None,
             monitor: start(ctx.clone(), schedule, recorder.sink.clone())?,
             viewer: web::Viewer::new(&prefs, control.is_some()),
             control,
@@ -225,9 +265,13 @@ impl App {
             history: History::default(),
             last_read: None,
             waiting_since: Some(Instant::now()),
-            preferences: preferences.filter(|_| {
-                !options.counters_only && !options.still && saves_view_preferences(&options.view)
-            }),
+            tiles: prefs.tiles,
+            tile_editor: None,
+            preferences: (options.snapshot.is_none()
+                && !options.counters_only
+                && !options.still
+                && saves_view_preferences(&options.view))
+            .then(|| prefs.clone()),
             motion_override: if options.still {
                 Some(false)
             } else {
@@ -301,8 +345,7 @@ impl App {
             recorder,
             byte,
             dialog,
-            logo: load("WinRes", [96, 96], LOGO),
-            panorama: load("Night shift", [480, 40], SKYLINE),
+            artwork: appearance::Artwork::default(),
             hide_requested: false,
             capture: options.snapshot.map(|path| Capture {
                 deadline: Instant::now() + options.after,
@@ -313,6 +356,7 @@ impl App {
 
     fn dashboard(&self) -> Dashboard<'_> {
         Dashboard {
+            tiles: self.tiles,
             data: &self.sample,
             history: &self.history,
             seconds: self.window,
@@ -327,6 +371,8 @@ impl App {
             return;
         };
         let prefs = Preferences {
+            tiles: self.tiles,
+            theme: self.theme.key,
             millis: self.schedule.millis,
             history: self.window,
             sensors: self.schedule.gpu_sensors,
@@ -467,6 +513,20 @@ impl App {
         }
     }
 
+    fn edit_layout(&mut self) {
+        self.set_dashboard(false);
+        self.tile_editor
+            .get_or_insert_with(|| tiles::Editor::new(self.tiles));
+    }
+
+    fn finish_layout(&mut self, finish: tiles::Finish) {
+        if let Some(editor) = self.tile_editor.take()
+            && finish == tiles::Finish::Done
+        {
+            self.tiles = editor.layout();
+        }
+    }
+
     fn keyboard(&mut self, ctx: &egui::Context) {
         if self.capture.is_none() {
             if ctx.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::Q)) {
@@ -548,6 +608,18 @@ impl App {
             if self.dialog == Some(Dialog::Guide) && key(Key::B) {
                 self.dialog = None;
             }
+            return;
+        }
+        if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::L)) {
+            self.edit_layout();
+            return;
+        }
+        if !self.table.expanded
+            && !(self.table.pane == Pane::Swarm && self.swarm.combined())
+            && let Some(editor) = &mut self.tile_editor
+            && let Some(finish) = editor.keyboard(ctx)
+        {
+            self.finish_layout(finish);
             return;
         }
         let focus_free = ctx.memory(|m| m.focused().is_none());
@@ -747,25 +819,25 @@ impl App {
         }
     }
 
-    fn status(&self, ctx: &egui::Context) -> (Color32, &'static str) {
+    fn status(&self, ctx: &egui::Context) -> (Tone, &'static str) {
         if self.monitor.stopped() {
-            return (CORAL, "STOPPED");
+            return (Tone::Error, "STOPPED");
         }
         if self.schedule.paused {
-            return (GOLD, "PAUSED");
+            return (Tone::Warning, "PAUSED");
         }
         if let Some(last) = self.waiting_since.or(self.last_read) {
             let timeout = Duration::from_millis(self.schedule.millis * 3 + 1500);
             let remaining = timeout.saturating_sub(last.elapsed());
             if remaining.is_zero() {
-                return (CORAL, "DELAYED");
+                return (Tone::Error, "DELAYED");
             }
             // The watchdog fires even if a native driver hangs.
             ctx.request_repaint_after(remaining);
         }
         if self.waiting_since.is_some() {
             (
-                MUTED,
+                Tone::Neutral,
                 if self.last_read.is_some() {
                     "RESUMING"
                 } else {
@@ -773,66 +845,97 @@ impl App {
                 },
             )
         } else {
-            (MINT, "LIVE")
+            (Tone::Live, "LIVE")
         }
     }
 
-    fn header(&mut self, ui: &Ui, r: Rect) {
-        let p = ui.painter();
-        let y = r.center().y;
-        let ctx = ui.ctx();
-        let big = r.height() >= 70.0;
-        fill(p, r, SKY);
-        let bg_width = (r.height() * 12.0).min(r.width() - 453.0);
-        let sky = Rect::from_center_size(pos2(r.center().x - 76.0, y), vec2(bg_width, r.height()));
-        let uv = Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0));
-        p.image(self.panorama.id(), sky, uv, Color32::WHITE);
-        hline(p, r.left(), r.bottom() - 1.0, r.width(), EDGE);
-
-        let maxed = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
-        let start = r.right() - if r.width() > 1130. { 466. } else { 437. };
-        let size = if big { 52.0 } else { 44.0 };
-        p.image(
-            self.logo.id(),
-            rect(r.left() + 14.0, y - size / 2.0, size, size),
-            uv,
-            Color32::WHITE,
-        );
-        let name = left(
-            p,
-            r.left() + size + 21.0,
-            y,
-            "WIN",
-            pixel(if big { 43.0 } else { 38.0 }),
-            BRIGHT,
-        );
-        let name = left(
-            p,
-            name.right(),
-            y,
-            "RES",
-            pixel(if big { 43.0 } else { 38.0 }),
-            MINT,
-        );
-        let x = name.right() + 19.0;
-        vline(p, x - 1.0, y - 10.0, 20.0, EDGE);
+    fn dashboard_status(&self, ctx: &Context) -> (Tone, &'static str) {
         let combined = self.table.pane == Pane::Swarm && self.swarm.combined();
         let (mut light, mut state) = self.status(ctx);
         if combined && !self.schedule.paused && !matches!(state, "DELAYED" | "STOPPED") {
             let (live, total) = self.swarm.coverage();
             (light, state) = if live == 0 {
-                (MUTED, "WAITING")
+                (Tone::Neutral, "WAITING")
             } else if live < total {
-                (GOLD, "PARTIAL")
+                (Tone::Warning, "PARTIAL")
             } else {
-                (MINT, "LIVE")
+                (Tone::Live, "LIVE")
             };
         }
-        fill(p, rect(x + 15.0, y - 4.0, 8.0, 8.0), light);
-        left(p, x + 31.0, y, state, pixel(21.0), light);
+        (light, state)
+    }
 
-        let width = if big { 212. } else { 190. };
-        let toggle = rect((x + 124.).min(start - width - 10.), y - 18., width, 36.);
+    fn settings_hint(&self) -> &'static str {
+        self.recorder.problem().unwrap_or(if self.viewer.enabled() {
+            "Settings • Viewer enabled  [F1]"
+        } else {
+            "Settings and shortcuts  [F1]"
+        })
+    }
+
+    fn header(&mut self, ui: &Ui, r: Rect) {
+        let pal = palette(ui.ctx());
+        let p = ui.painter();
+        let y = r.center().y;
+        let ctx = ui.ctx();
+        let big = r.height() >= 70.0;
+        if pal.id == Skin::Winamp {
+            gradient(p, r, rgb(0x424259), pal.header);
+            hline(p, r.left(), r.top(), r.width(), rgb(0x82829c));
+        } else {
+            fill(p, r, pal.header);
+        }
+
+        let brand_x = r.left() + 10.;
+        let start = r.right() - if r.width() > 1130. { 466. } else { 437. };
+        let size = if big { 52.0 } else { 44.0 };
+        let name = self.artwork.brand(
+            p,
+            rect(brand_x + 4., y - size / 2., size, size),
+            &self.byte,
+            &pal,
+        );
+        let x = name.right() + 19.0;
+        let small_player = pal.id == Skin::Winamp && r.width() < 1100.;
+        let width = if small_player {
+            178.
+        } else if big {
+            212.
+        } else {
+            190.
+        };
+        let status_w = if small_player { 104. } else { 124. };
+        let toggle = rect((x + status_w).min(start - width - 10.), y - 18., width, 36.);
+        let opening = r.with_min_x(toggle.right()).with_max_x(start + 12.);
+        self.artwork.header(p, r, opening, &pal);
+        hline(p, r.left(), r.bottom() - 1.0, r.width(), pal.edge);
+        vline(p, x - 1.0, y - 10.0, 20.0, pal.edge);
+        let combined = self.table.pane == Pane::Swarm && self.swarm.combined();
+        let (light, state) = self.dashboard_status(ctx);
+        let light = light.color(&pal);
+        if matches!(pal.id, Skin::Cascade | Skin::Expanse | Skin::Studio) {
+            p.circle_filled(pos2(x + 19., y), 4., light);
+        } else {
+            fill(p, rect(x + 15.0, y - 4.0, 8.0, 8.0), light);
+        }
+        left(p, x + 31.0, y, state, pal.display(21.0), light);
+
+        if pal.id == Skin::Winamp && pal.banner.is_none() {
+            let area = r
+                .with_min_x(toggle.right() + 10.)
+                .with_max_x(start)
+                .shrink2(vec2(0., if big { 13. } else { 10. }));
+            let history = if combined {
+                self.swarm.combined_history()
+            } else {
+                &self.history
+            };
+            analyzer::paint(
+                p,
+                area,
+                &history.series(crate::history::Metric::Cpu, self.window),
+            );
+        }
         for (i, area) in [
             r.with_max_x(toggle.left() - 3.),
             r.with_min_x(toggle.right() + 3.).with_max_x(start - 3.),
@@ -840,27 +943,20 @@ impl App {
         .into_iter()
         .enumerate()
         {
-            if !area.is_positive() {
-                continue;
-            }
-            let drag = ui.interact(
-                area,
-                ui.scope_id().with(("title-bar", i)),
-                Sense::click_and_drag(),
-            );
-            if drag.double_clicked() {
-                ctx.send_viewport_cmd(ViewportCommand::Maximized(!maxed));
-            } else if drag.drag_started() {
-                ctx.send_viewport_cmd(ViewportCommand::StartDrag);
-            }
+            title_drag(ui, area, i);
         }
-        field(p, toggle, EDGE, INSET);
+        field(p, toggle, pal.edge, pal.inset);
         for (i, (label, glyph, color, hint)) in [
-            ("This PC", Glyph::Computer, MINT, "Show this PC’s dashboard"),
+            (
+                "This PC",
+                Glyph::Computer,
+                pal.accent,
+                "Show this PC’s dashboard",
+            ),
             (
                 "Swarm",
                 Glyph::Swarm,
-                VIOLET,
+                pal.secondary,
                 "Combine live hosts and rank their busiest processes over SSH",
             ),
         ]
@@ -881,19 +977,28 @@ impl App {
             let tint = if selected {
                 color
             } else if hot {
-                BRIGHT
+                pal.bright
             } else {
-                MUTED
+                pal.muted
             };
             if selected {
-                field(p, area, blend(EDGE, color, 0.4), blend(PANEL, color, 0.14));
+                field(
+                    p,
+                    area,
+                    blend(pal.edge, color, 0.4),
+                    blend(pal.panel, color, 0.14),
+                );
             } else if hot {
-                fill(p, area, RAISED);
+                fill(p, area, pal.raised);
             }
             let l = area.center().x - if i == 0 { 37. } else { 32. };
             glyph.paint(p, pos2(l + 8., y), 16., tint);
             if background {
-                fill(p, rect(area.right() - 9., area.top() + 4., 5., 5.), VIOLET);
+                fill(
+                    p,
+                    rect(area.right() - 9., area.top() + 4., 5., 5.),
+                    pal.secondary,
+                );
             }
             left(p, l + 22., y, label, sans(13.), tint);
             if response.on_hover_text(hint).clicked() && (!selected || self.table.expanded) {
@@ -904,6 +1009,15 @@ impl App {
                 self.set_dashboard(i == 1);
             }
         }
+        self.header_controls(ui, r, false);
+    }
+
+    fn header_controls(&mut self, ui: &Ui, r: Rect, sidebar: bool) {
+        let ctx = ui.ctx();
+        let pal = palette(ctx);
+        let p = ui.painter();
+        let y = r.center().y;
+        let maxed = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
         let buttons = if r.width() > 1130.0 { 41.0 } else { 34.0 };
         let native_left = r.right() - buttons * 3.0 - 5.0;
         let max_icon = if maxed {
@@ -933,9 +1047,20 @@ impl App {
             let response = click(ui, hit, ("window", i));
             let hovered = response.hovered() || response.has_focus();
             if hovered {
-                fill(p, cell, if i == 2 { rgb(0xad394e) } else { RAISED });
+                fill(p, cell, if i == 2 { rgb(0xad394e) } else { pal.raised });
             }
-            icon.paint(p, cell.center(), 12.0, if hovered { BRIGHT } else { MUTED });
+            icon.paint(
+                p,
+                cell.center(),
+                12.0,
+                if hovered && i == 2 {
+                    Color32::WHITE
+                } else if hovered {
+                    pal.bright
+                } else {
+                    pal.muted
+                },
+            );
             if response.on_hover_text(hint).clicked() {
                 match i {
                     0 => ctx.send_viewport_cmd(ViewportCommand::Minimized(true)),
@@ -945,20 +1070,18 @@ impl App {
             }
         }
         let x = native_left - 14.0;
-        vline(p, x, y - 12.0, 24.0, EDGE);
-        let origin = x - 14.0 - 34.0;
-        if button(
-            ui,
-            rect(origin, y - 17.0, 34.0, 34.0),
-            "settings",
-            Glyph::Settings,
-            false,
-            self.recorder.problem().unwrap_or(if self.viewer.enabled() {
-                "Settings • Viewer enabled  [F1]"
-            } else {
-                "Settings and shortcuts  [F1]"
-            }),
-        ) {
+        vline(p, x, y - 12.0, 24.0, pal.edge);
+        let origin = x - if sidebar { 113. } else { 48. };
+        if !sidebar
+            && button(
+                ui,
+                rect(origin, y - 17., 34., 34.),
+                "settings",
+                Glyph::Settings,
+                false,
+                self.settings_hint(),
+            )
+        {
             self.dialog = Some(Dialog::Settings);
         }
         if button(
@@ -992,13 +1115,13 @@ impl App {
             p,
             speed,
             if res.has_focus() {
-                MINT
+                pal.accent
             } else if res.hovered() {
-                DIM
+                pal.dim
             } else {
-                EDGE
+                pal.edge
             },
-            if res.hovered() { EDGE } else { RAISED },
+            if res.hovered() { pal.edge } else { pal.raised },
         );
         center(
             p,
@@ -1006,9 +1129,9 @@ impl App {
             y,
             format::refresh(self.schedule.millis),
             mono(13.0),
-            INK,
+            pal.text,
         );
-        Glyph::GearDown.paint(p, pos2(speed.right() - 13.0, y), 10.0, MUTED);
+        Glyph::GearDown.paint(p, pos2(speed.right() - 13.0, y), 10.0, pal.muted);
         let speed_button =
             res.on_hover_text("Set the sampling interval for this PC and all Swarm hosts");
         Popup::menu(&speed_button).width(80.0).gap(5.0).show(|ui| {
@@ -1028,44 +1151,74 @@ impl App {
                 }
             }
         });
-        let guide = rect(speed.left() - 92., y - 17., 84., 34.);
+        let name = pal.guide.name();
+        let width = p.layout_no_wrap(name.into(), sans(14.), pal.text).size().x;
+        // Give longer names the full button instead of cutting them off
+        // beside the speech bubble. Keep the other controls stationary.
+        let text_only = width > 52.;
+        let guide = if sidebar {
+            rect(origin + 2., y - 17., 95., 34.)
+        } else {
+            let w = if text_only { 95. } else { 84. };
+            rect(speed.left() - 8. - w, y - 17., w, 34.)
+        };
         let talk = click(ui, guide, "toggle-byte");
         let active = self.byte_docked(ctx);
         let hot = talk.hovered() || talk.has_focus();
-        let (fg, edge, bg) = if active {
+        let (fg, edge, bg) = if sidebar {
+            let indigo = if hot {
+                blend(pal.accent, pal.bright, 0.15)
+            } else {
+                pal.accent
+            };
+            (Color32::WHITE, indigo, indigo)
+        } else if active {
             (
-                VIOLET,
-                if hot { VIOLET } else { rgb(0x63528e) },
-                rgb(0x272342),
+                pal.secondary,
+                if hot { pal.secondary } else { pal.alt_edge },
+                pal.alt_bg,
             )
         } else if hot {
-            (BRIGHT, DIM, EDGE)
+            (pal.bright, pal.dim, pal.edge)
         } else {
-            (INK, EDGE, RAISED)
+            (pal.text, pal.edge, pal.raised)
         };
         field(p, guide, edge, bg);
-        Glyph::Talk.paint(p, pos2(guide.left() + 19., y), 18., fg);
-        left(p, guide.left() + 36., y, "Byte", sans(14.), fg);
+        if text_only {
+            let size = (14. * (guide.width() - 10.) / width).clamp(11., 14.);
+            center(p, guide.center().x, y, name, sans(size), fg);
+        } else {
+            let label_x = guide.left() + if sidebar { 7. } else { 0. };
+            Glyph::Talk.paint(p, pos2(label_x + 19., y), 18., fg);
+            let available = guide.right() - label_x - 42.;
+            left(
+                p,
+                label_x + 36.,
+                y,
+                name,
+                sans((14. * available / width).min(14.)),
+                fg,
+            );
+        }
         if talk
-            .on_hover_text("Toggle Byte’s local activity guide  [B]")
+            .on_hover_text(format!("Show or hide {name}  [B]"))
             .clicked()
         {
             self.toggle_byte(ctx);
         }
+        if sidebar {
+            return;
+        }
         if self.viewer.enabled() {
-            let color = if self.viewer.watching() { MINT } else { CYAN };
+            let color = if self.viewer.watching() {
+                pal.accent
+            } else {
+                pal.network
+            };
             fill(p, rect(origin + 2., y + 12., 30., 3.), color);
         }
         if self.recorder.problem().is_some() {
-            fill(p, rect(origin + 28., y - 16., 6., 6.), GOLD);
-        }
-        let gap = Rect::from_min_max(pos2(start, r.top()), pos2(guide.left() - 1.0, r.bottom()));
-        if gap.is_positive()
-            && ui
-                .interact(gap, ui.scope_id().with("title-gap"), Sense::drag())
-                .drag_started()
-        {
-            ctx.send_viewport_cmd(ViewportCommand::StartDrag);
+            fill(p, rect(origin + 28., y - 16., 6., 6.), pal.warning);
         }
     }
 
@@ -1080,27 +1233,46 @@ impl App {
     }
 
     fn footer(&mut self, ui: &Ui, r: Rect) {
+        let pal = palette(ui.ctx());
         let p = ui.painter();
         let y = r.center().y;
         let mut x = r.left() + 2.0;
-        Glyph::Time.paint(p, pos2(x + 7.0, y), 14.0, MUTED);
+        Glyph::Time.paint(p, pos2(x + 7.0, y), 14.0, pal.muted);
         x = left(
             p,
             x + 22.0,
             y,
             if self.swarm.combined() {
                 let (live, total) = self.swarm.coverage();
-                format!("{live} of {total} hosts")
+                format!("{live} of {total} {}", format::hosts(total))
             } else {
                 format!("Up {}", format::duration(self.sample.host.uptime_secs))
             },
             mono(12.5),
-            MUTED,
+            pal.muted,
         )
         .right()
             + 20.0;
-        if r.width() > 1060.0 {
-            vline(p, x, y - 7.0, 14.0, EDGE);
+        if !(self.table.pane == Pane::Swarm && self.swarm.combined()) && self.tile_editor.is_none()
+        {
+            let edit = rect(x, y - 12., 87., 24.);
+            let res = click(ui, edit, "edit-tiles");
+            let hot = res.hovered() || res.has_focus();
+            field(
+                p,
+                edit,
+                if hot { pal.active_edge } else { pal.edge },
+                pal.raised,
+            );
+            Glyph::Edit.paint(p, pos2(x + 15., y), 13., pal.accent);
+            left(p, x + 29., y, "Layout", sans(12.5), pal.text);
+            if res.on_hover_text("Edit Layout   Ctrl+L").clicked() {
+                self.edit_layout();
+            }
+            x += 102.;
+        }
+        if x + 194. < r.center().x - 137. {
+            vline(p, x, y - 7.0, 14.0, pal.edge);
             let sampling = rect(x + 9.0, y - 13.0, 185.0, 26.0);
             left(
                 p,
@@ -1112,7 +1284,7 @@ impl App {
                     format!("Sample {:.1} ms", self.sample.collection_ms)
                 },
                 mono(12.0),
-                DIM,
+                pal.dim,
             );
             ui.interact(sampling, ui.scope_id().with("duration"), Sense::hover())
                 .on_hover_text(if self.swarm.combined() {
@@ -1137,9 +1309,9 @@ impl App {
                 ("F", "Full list"),
             ] {
                 let keybox = rect(x, y - 10.0, if key.len() > 1 { 49.0 } else { 21.0 }, 20.0);
-                field(p, keybox, EDGE, RAISED);
-                center(p, keybox.center().x, y, key, mono(11.5), INK);
-                left(p, keybox.right() + 6., y, label, sans(12.5), MUTED);
+                field(p, keybox, pal.edge, pal.raised);
+                center(p, keybox.center().x, y, key, mono(11.5), pal.text);
+                left(p, keybox.right() + 6., y, label, sans(12.5), pal.muted);
                 let end = keybox.right()
                     + match key {
                         "Space" => 57.,
@@ -1176,7 +1348,7 @@ impl App {
         } else {
             String::from("History")
         };
-        right(p, x - 10.0, y, caption, sans(13.0), MUTED);
+        right(p, x - 10.0, y, caption, sans(13.0), pal.muted);
         self.history_picker(ui, rect(x, y - 14., RANGE_WIDTH, 28.), "duration");
     }
 
@@ -1386,7 +1558,12 @@ impl eframe::App for App {
         self.mirror(ctx, true);
     }
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+        let pal = palette(ui.ctx());
         let ctx = ui.ctx().clone();
+        self.byte.set_guide(pal.guide.clone());
+        if self.dialog != Some(Dialog::Settings) {
+            self.theme_picker = None;
+        }
         self.byte.input_changed = false;
         let shareable = self.can_mirror();
         chart::marker::reset(&ctx);
@@ -1401,7 +1578,7 @@ impl eframe::App for App {
         }
         self.keyboard(&ctx);
         self.transition = self.transition(&ctx);
-        fill(ui.painter(), r, BASE);
+        fill(ui.painter(), r, pal.base);
         // Export only the requested sheet. Keep the live process table out of the PNG.
         if self.capture.is_some()
             && matches!(
@@ -1417,7 +1594,19 @@ impl eframe::App for App {
         let margin = if compact { 10.0 } else { 15.0 };
         let gap = if compact { 9.0 } else { 12.0 };
         let footer_h = if compact { 34.0 } else { 40.0 };
-        self.header(ui, r.with_max_y(r.top() + header_h));
+        let original_left = r.left();
+        let r = if pal.id == Skin::Studio {
+            self.studio_sidebar(ui, r, margin, gap)
+        } else {
+            r
+        };
+        let title = r.with_max_y(r.top() + header_h);
+        if r.left() > original_left {
+            self.studio_title(ui, title, margin);
+            self.header_controls(ui, title, true);
+        } else {
+            self.header(ui, title);
+        }
         let mut body = rect(
             r.left() + margin,
             r.top() + header_h + gap,
@@ -1438,19 +1627,38 @@ impl eframe::App for App {
         } else {
             None
         };
+        let combined = self.table.pane == Pane::Swarm && self.swarm.combined();
         if !self.table.expanded {
             let top_h = (r.height() * 0.268).clamp(190.0, 322.0).round();
             let bottom_h = (r.height() * 0.173).clamp(130.0, 224.0).round();
-            let panels = body.with_max_y(body.top() + top_h + bottom_h + gap);
-            if self.table.pane == Pane::Swarm && self.swarm.combined() {
+            // Switching to Swarm or expanding the table suspends the draft.
+            let height = if combined {
+                let height = top_h + bottom_h + gap;
+                let panels = body.with_max_y(body.top() + height);
                 let area =
                     self.swarm
                         .overview_graphs(ui, panels, gap, self.window, self.transition);
                 self.swarm_processes(ui, area);
-            } else if let Some(which) = self.dashboard().show(ui, panels, top_h, gap) {
-                self.dialog = Some(Dialog::Instrument(which));
-            }
-            body.set_top(panels.bottom() + gap);
+                height
+            } else if let Some(mut editor) = self.tile_editor.take() {
+                let (height, finish) =
+                    editor.show(ui, &self.dashboard(), body, top_h, bottom_h, gap);
+                self.tile_editor = Some(editor);
+                if let Some(finish) = finish {
+                    self.finish_layout(finish);
+                }
+                height
+            } else {
+                let height = self.tiles.height(top_h, bottom_h, gap);
+                let panels = body.with_max_y(body.top() + height);
+                match self.dashboard().show(ui, panels, top_h, gap) {
+                    Some(tiles::Action::Open(kind)) => self.dialog = Some(Dialog::Instrument(kind)),
+                    Some(tiles::Action::Edit(editor)) => self.tile_editor = Some(editor),
+                    None => (),
+                }
+                height
+            };
+            body.set_top(body.top() + height + gap);
         }
         match self.table.pane {
             Pane::Containers => {
@@ -1534,9 +1742,15 @@ impl eframe::App for App {
         // including the final visible frame before the app is covered.
         self.sync_swarm(&ctx);
         self.mirror(&ctx, shareable);
+        // The picker is painted after the dashboard. Redraw them as one
+        // frame with matching visuals, preserving input, history and focus.
+        if !self.theme.same(&pal) {
+            self.theme.install(&ctx);
+            ctx.request_discard("Changed WinRes theme");
+        }
     }
     fn clear_color(&self, _: &Visuals) -> [f32; 4] {
-        BASE.to_normalized_gamma_f32()
+        self.theme.base.to_normalized_gamma_f32()
     }
 }
 

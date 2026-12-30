@@ -123,6 +123,7 @@ impl History {
         cost: Cost,
         partial: bool,
     ) {
+        let pal = palette(ui.ctx());
         let height = head.height();
         let p = ui.painter().with_clip_rect(head);
         let now = self.frames.back().map(|f| f.at);
@@ -183,9 +184,14 @@ impl History {
             head.top() + 10.,
             caption,
             mono(11.5),
-            MUTED,
+            pal.muted,
         );
-        Glyph::Time.paint(&p, pos2(head.left() + 10., head.top() + 10.), 14., CYAN);
+        Glyph::Time.paint(
+            &p,
+            pos2(head.left() + 10., head.top() + 10.),
+            14.,
+            pal.network,
+        );
         fit(
             &p,
             rect(
@@ -196,7 +202,7 @@ impl History {
             ),
             label,
             sans(13.),
-            BRIGHT,
+            pal.bright,
             false,
         );
         for (col, &i) in metrics.iter().enumerate() {
@@ -205,26 +211,26 @@ impl History {
             let (name, color, tip) = [
                 (
                     "CPU",
-                    MINT,
+                    pal.accent,
                     "Logical cores used across the selected processes",
                 ),
                 (
                     "RAM",
-                    BLUE,
+                    pal.memory,
                     "Summed process memory. Shared pages can count more than once.",
                 ),
                 (
                     "PC I/O",
-                    GOLD,
+                    pal.warning,
                     "Read + write rate of measured processes on This PC only",
                 ),
                 (
                     "PC power ~",
-                    VIOLET,
+                    pal.secondary,
                     "Estimated CPU and GPU power of measured processes on This PC only",
                 ),
             ][i];
-            field(&p, r, LINE, INSET);
+            field(&p, r, pal.line, pal.inset);
             let t = cursor.map_or(Some(latest), |(j, d, _)| {
                 (d <= MAX_INTERVAL / 2.).then_some(samples[j].1)
             });
@@ -249,7 +255,7 @@ impl History {
                 ),
                 name,
                 sans(12.5),
-                INK,
+                pal.text,
                 false,
             );
             for j in 1..=5 {
@@ -258,10 +264,10 @@ impl History {
                     g.left() + g.width() * j as f32 / 6.,
                     g.top(),
                     g.height(),
-                    rgb(0x17243a),
+                    pal.grid_x,
                 );
             }
-            hline(&p, g.left(), g.center().y, g.width(), rgb(0x1a2940));
+            hline(&p, g.left(), g.center().y, g.width(), pal.grid_y);
             let peak = samples
                 .iter()
                 .filter_map(|(_, t)| t.values[i])
@@ -292,7 +298,7 @@ impl History {
                 }
             });
             if cursor.is_some() {
-                vline(&p, x(at), g.top(), g.height(), MUTED);
+                vline(&p, x(at), g.top(), g.height(), pal.muted);
             }
             if let Some(v) = t.and_then(|s| s.values[i]) {
                 p.circle_filled(point(at, v), 2.6, color);
@@ -308,7 +314,7 @@ impl History {
                         "No readings"
                     },
                     sans(12.),
-                    MUTED,
+                    pal.muted,
                 );
             }
             let peak = peak

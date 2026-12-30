@@ -8,10 +8,12 @@ The interface uses [Jersey 10](https://github.com/google/fonts/tree/main/ofl/jer
 
 ## MacRes parity
 
-WinRes 0.6.1 follows the [MacRes 0.6.1 release branch](https://github.com/kireal/macres/tree/487005551db6411ddd24ac2318748e85541c0326) at `487005551db6411ddd24ac2318748e85541c0326`. The two sibling projects share their MIT license. This is a Windows x64 executable. No installation of MacRes is required.
+WinRes 0.6.2 adapts the [MacRes theme architecture](https://github.com/kireal/macres/pull/7) from [commit ef9311a](https://github.com/kireal/macres/tree/ef9311a0aba2cdd3edeb246b855540fcc686ac54). The sibling projects share their MIT license. WinRes is a standalone Windows x64 executable.
 
 | Area | Windows implementation |
 | --- | --- |
+| Appearance | Each egui window owns its active design and lazily uploads textures. The five built-in packs share their JSON format with local packs in `%LOCALAPPDATA%\WinRes\Themes`. Cascade and the optional Fluent pack were created for WinRes. |
+| Layout | Local tiles store their order, size and visibility separately from the active design. WinRes preserves the Windows GPU selector, HWiNFO status, taskbar behavior and WSL container support. |
 | Charts, burst annotations, process grouping and Byte | Rust and egui. Windows image names, PID and creation time identify tasks. Recognized helpers can inherit an app family from a verified parent. |
 | Tree, Usage and Tasks | WinRes uses the Windows parent PID, creation time and session ID from the same system snapshot. It checks process identity before linking branches. Known Windows build and test tools can identify an activity. Service grouping uses session zero after matching known apps. |
 | Fleets | A bounded, local JSON snapshot under `%LOCALAPPDATA%`. Per-account file locking serializes updates. Worker trees, reports and labels stay out of the viewer and archive. |
@@ -28,7 +30,7 @@ Apple-only Metal, desktop menus and local Apple silicon telemetry stay on macOS.
 
 The [collector protocol](SwarmProtocol.md) and sources ship in the source ZIP. The Windows build embeds a universal Mac sampler so adding a supported Mac does not require Xcode on this PC. The Mac helper is never executed on Windows. The live app only sends a collector to hosts selected for monitoring.
 
-- The [MacRes 0.6.0 ZIP](https://github.com/kireal/macres/releases/download/v0.6.0/MacRes-apple-silicon.zip) has SHA-256 `21b4d15ab1e7a322476bf95610c6a9113337e786d5b39665fe8d130c5ea959f6`. Its universal remote sampler matches the one embedded here. The sampler sources are unchanged on the 0.6.1 release branch.
+- The [MacRes 0.6.0 ZIP](https://github.com/kireal/macres/releases/download/v0.6.0/MacRes-apple-silicon.zip) has SHA-256 `21b4d15ab1e7a322476bf95610c6a9113337e786d5b39665fe8d130c5ea959f6`. Its universal remote sampler matches the one embedded here. The 0.6.2 theme update leaves this sampler unchanged.
 - The decompressed 119,920-byte universal helper has SHA-256 `b0ea523cecef287982d9ec333e046472b8ed22e5ea67377e6de17d76ac484475`. `build.ps1` verifies the compressed asset before packaging. The Mac dispatcher checks the received bytes and ad hoc signature. An ad hoc signature conveys no external publisher identity.
 - To rebuild on a Mac with the Xcode toolchain, create an empty output directory and run `bash scripts/build-sampler.sh /path/to/output` from the source root. The source is `native/swarm.c` with `native/tasks.h` and `native/volume.h`. Different toolchains can produce different binaries. Treat both outputs as one reviewed change and rerun the Windows command-length and protocol tests.
 - The SSH command must fit the [Windows process command line](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-createprocessw). Fixed POSIX scripts use LF line endings. The build removes indentation and whole-line comments from the Linux collector to fit the limit while keeping statement boundaries. A regression test budgets UTF-16 units including quoting and the destination. The local control pipe uses an explicit account ACL and rejects network clients. See [Microsoft’s named pipe access rules](https://learn.microsoft.com/en-us/windows/win32/ipc/named-pipe-security-and-access-rights).
@@ -79,7 +81,7 @@ The journal is bounded by time and count. It stores compact readings and the lea
 
 ### App patterns
 
-The [process tracker](https://github.com/kireal/winres/blob/v0.6.1/src/patterns.rs) keys each running instance by PID and creation time. It integrates readings into 30-second intervals in memory, using at most an hour of history per process. About every ten seconds the sampler ranks findings for 15, 30 and 60 minutes. It excludes the oldest interval if that interval straddles the cutoff. The duration shown with a finding reflects the data used to calculate it.
+The [process tracker](https://github.com/kireal/winres/blob/main/src/patterns.rs) keys each running instance by PID and creation time. It integrates readings into 30-second intervals in memory, using at most an hour of history per process. About every ten seconds the sampler ranks findings for 15, 30 and 60 minutes. It excludes the oldest interval if that interval straddles the cutoff. The duration shown with a finding reflects the data used to calculate it.
 
 | Finding | Minimum evidence |
 | --- | --- |
@@ -94,7 +96,7 @@ The [process tracker](https://github.com/kireal/winres/blob/v0.6.1/src/patterns.
 
 Growth requires at least three minutes of continuous readings. Byte compares the first and final thirds and requires the middle average to be 20–80% of the way between them. The most recent average must retain at least 60% of the rise. A pause, missing process sample or gap longer than 7.5 seconds breaks a trend. Transfer totals keep bytes actually observed on either side of a gap.
 
-The tracker follows up to 2,048 processes, prioritizing existing instances when a snapshot is larger. Byte flags affected windows. The [overview](https://github.com/kireal/winres/blob/v0.6.1/src/ui/byte/patterns.rs) limits repetition of the same app or type of finding. Direct questions and the process panel use all qualifying results. Exited processes drop out of the tracker. The separate host journal can still identify a past leader. Private snapshots omit app patterns.
+The tracker follows up to 2,048 processes, prioritizing existing instances when a snapshot is larger. Byte flags affected windows. The [overview](https://github.com/kireal/winres/blob/main/src/ui/byte/patterns.rs) limits repetition of the same app or type of finding. Direct questions and the process panel use all qualifying results. Exited processes drop out of the tracker. The separate host journal can still identify a past leader. Private snapshots omit app patterns.
 
 ## Rendering and verification
 
@@ -102,7 +104,7 @@ The native window uses eframe with the glow OpenGL renderer. Rust prepares chart
 
 The chart history holds a rolling hour with at most 7,203 samples, including guards for motion. At the fastest interval the plot can contain 7,201 observations. Two reusable buffers per active trace let the UI keep the previous snapshot while preparing the next. The renderer keeps local highs and lows in time order within each device pixel. It joins readings across missing intervals for visual continuity. The timestamps, hover values, statistics and Byte reports use the original observations. On resume, the sampler sends the new baseline and first measured interval together.
 
-The in-memory benchmark uses synthetic readings for 620 processes, 32 logical processors and a GPU, with Byte open. It measures CPU-side layout and tessellation at 1760×930 and 3840×2160. It excludes sampling, OS window handling, the graphics driver and presentation. Run it on the target machine to compare changes under a similar background load.
+The in-memory benchmark runs each built-in theme. It uses synthetic readings for 620 processes, 32 logical processors and a GPU, with Byte open. It measures CPU-side layout and tessellation at 1760×930 and 3840×2160. It excludes sampling, OS window handling, the graphics driver and presentation. Run it on the target machine to compare changes under a similar background load.
 
 ```powershell
 cargo test --release --locked ui::tests::measure_dashboard_frames -- --ignored --nocapture

@@ -43,7 +43,15 @@ impl Board {
         self.reader.ready()
     }
 
-    pub(super) fn show(&mut self, ui: &mut Ui, r: Rect, y: f32, private: bool, logo: TextureId) {
+    pub(super) fn show(
+        &mut self,
+        ui: &mut Ui,
+        r: Rect,
+        y: f32,
+        private: bool,
+        guide: &super::byte::Byte,
+    ) {
+        let pal = palette(ui.ctx());
         self.reader.refresh_button(ui, r, y);
         self.update(ui.ctx(), private);
         let p = ui.painter();
@@ -60,25 +68,20 @@ impl Board {
             y,
             format!("{n} active  ·  {} recent", rows.len() - n),
             mono(13.),
-            CYAN,
+            pal.network,
         );
         let x = r.left();
         let top = r.top();
         let note = rect(x, top + 8., r.width(), 70.);
-        field(p, note, LINE, INSET);
-        p.image(
-            logo,
-            rect(x + 13., top + 19., 48., 48.),
-            Rect::from_min_max(Pos2::ZERO, pos2(1., 1.)),
-            Color32::WHITE,
-        );
+        field(p, note, pal.line, pal.inset);
+        guide.avatar(p, rect(x + 13., top + 19., 48., 48.));
         left(
             p,
             x + 76.,
             top + 31.,
             "Agents report their own jobs. Holds end 2 minutes after a missed check-in.",
             sans(14.5),
-            BRIGHT,
+            pal.bright,
         );
         left(
             p,
@@ -86,7 +89,7 @@ impl Board {
             top + 55.,
             "Unconfirmed processes may still be running. Recent entries stay visible for 24 hours.",
             sans(13.),
-            MUTED,
+            pal.muted,
         );
         if rows.is_empty() {
             center(
@@ -94,8 +97,8 @@ impl Board {
                 r.center().x,
                 r.center().y,
                 "NO RECENT JOBS",
-                pixel(27.),
-                INK,
+                pal.display(27.),
+                pal.text,
             );
             center(
                 p,
@@ -103,7 +106,7 @@ impl Board {
                 r.center().y + 31.,
                 "Agents can register a process with winres swarm start or claim capacity with winres swarm reserve.",
                 sans(14.),
-                MUTED,
+                pal.muted,
             );
             return;
         }
@@ -115,14 +118,14 @@ impl Board {
             r.right() - 172.,
             r.right() - 7.,
         ];
-        fill(p, rect(x, top + 90., r.width(), 29.), RAISED);
+        fill(p, rect(x, top + 90., r.width(), 29.), pal.raised);
         for (x, name) in cols.iter().zip([
             "Status / host",
             "Agent / session",
             "Task / reason",
             "Local time",
         ]) {
-            left(p, *x, top + 104., name, sans(13.), INK);
+            left(p, *x, top + 104., name, sans(13.), pal.text);
         }
         let body = r.with_min_y(top + 119.);
         let mut list = ui.new_child(
@@ -146,14 +149,15 @@ impl Board {
 }
 
 fn draw_job(ui: &Ui, area: Rect, cols: [f32; 5], j: &Value) {
+    let pal = palette(ui.ctx());
     let p = ui.painter();
     let top = area.top();
     let status = j["state"].as_str().unwrap_or_default();
     let color = match status {
-        "reserved" => VIOLET,
-        "started" => MINT,
-        "unconfirmed" => GOLD,
-        _ => MUTED,
+        "reserved" => pal.secondary,
+        "started" => pal.accent,
+        "unconfirmed" => pal.warning,
+        _ => pal.muted,
     };
     let hover = ui.interact(
         area,
@@ -161,14 +165,14 @@ fn draw_job(ui: &Ui, area: Rect, cols: [f32; 5], j: &Value) {
         Sense::hover(),
     );
     if hover.hovered() {
-        fill(p, area, blend(PANEL, color, 0.07));
+        fill(p, area, blend(pal.panel, color, 0.07));
     }
     fill(
         p,
         rect(area.left(), top + 5., 3., area.height() - 10.),
         color,
     );
-    hline(p, area.left(), area.bottom() - 1., area.width(), LINE);
+    hline(p, area.left(), area.bottom() - 1., area.width(), pal.line);
     let job = &j["job"];
     let name = j["host"]
         .as_str()
@@ -214,20 +218,20 @@ fn draw_job(ui: &Ui, area: Rect, cols: [f32; 5], j: &Value) {
         full.push('\n');
     };
     cell(0, 0, &status.to_uppercase(), color, mono(13.));
-    cell(0, 1, &name, BRIGHT, sans(14.));
-    cell(0, 2, &process, INK, sans(13.));
+    cell(0, 1, &name, pal.bright, sans(14.));
+    cell(0, 2, &process, pal.text, sans(13.));
     cell(
         1,
         0,
         job["agent"].as_str().unwrap_or("Private"),
-        BRIGHT,
+        pal.bright,
         sans(14.),
     );
     cell(
         1,
         1,
         job["session"].as_str().unwrap_or("—"),
-        MUTED,
+        pal.muted,
         mono(12.),
     );
     if let Some(minutes) = job["duration_minutes"].as_u64() {
@@ -235,17 +239,23 @@ fn draw_job(ui: &Ui, area: Rect, cols: [f32; 5], j: &Value) {
             "Planned {}",
             crate::archive::cli::findings::duration(minutes as usize)
         );
-        cell(1, 2, &text, INK, sans(13.));
+        cell(1, 2, &text, pal.text, sans(13.));
     }
     cell(
         2,
         0,
         job["task"].as_str().unwrap_or("Private"),
-        BRIGHT,
+        pal.bright,
         sans(14.),
     );
-    cell(2, 1, job["why"].as_str().unwrap_or("—"), INK, sans(13.));
-    cell(2, 2, &capacity, MUTED, mono(12.));
+    cell(
+        2,
+        1,
+        job["why"].as_str().unwrap_or("—"),
+        pal.text,
+        sans(13.),
+    );
+    cell(2, 2, &capacity, pal.muted, mono(12.));
     let events = [
         if j["started_ms"].is_number() {
             ("Started", "started_ms")
@@ -263,7 +273,7 @@ fn draw_job(ui: &Ui, area: Rect, cols: [f32; 5], j: &Value) {
     ];
     for (line, (label, key)) in events.into_iter().enumerate() {
         let t = stamp(j[key].as_i64().unwrap_or_default(), true);
-        cell(3, line, &format!("{label:7} {t}"), INK, mono(12.));
+        cell(3, line, &format!("{label:7} {t}"), pal.text, mono(12.));
     }
     hover.on_hover_text(full.trim_end());
 }

@@ -37,6 +37,7 @@ impl<T: Send + 'static> Reader<T> {
     }
 
     pub fn contents(&self, ui: &Ui, r: Rect, loading: &str) -> Option<&T> {
+        let pal = palette(ui.ctx());
         let msg = match &self.data {
             Some(Ok(data)) => return Some(data),
             Some(Err(err)) => err,
@@ -48,7 +49,7 @@ impl<T: Send + 'static> Reader<T> {
             r.center().y,
             msg,
             sans(15.),
-            MUTED,
+            pal.muted,
         );
         None
     }

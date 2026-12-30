@@ -12,6 +12,20 @@ Open **WinRes.exe** directly or extract the portable ZIP first. It runs as a sta
 - **Press B** to show or hide Byte. A narrow window or full process list opens Byte in a floating panel. Move the pointer across WinRes and watch Byte’s eyes and the little ship. Try the mug, plant, keyboard and monitors. Click Byte for a wave. A selected answer stays on screen. Click the speech bubble to resume automatic observations or skip to the next one.
 - **Press F1** to adjust sampling and motion. The default interval is one second. Choose 0.5, 1, 2 or 5 seconds. For fewer redraws choose a longer interval and switch off **Smooth updates**. **Byte reactions** has its own switch and defaults to on. Byte still responds to the pointer between readings, even at five seconds. Disabling **GPU hardware sensors** avoids optional driver queries that may wake a discrete GPU.
 
+### Choose a theme
+
+Press `F1` and pick a portrait. The dashboard, tooltips, detail charts and companion update together. Your choice is saved on this PC. With a local theme installed, use the page controls beside **Theme** to see it. Reselect it to reload edited files.
+
+[See all five themes](Themes.md). Byte is the default guide. The same controls and questions work with Vega, Riff, Skye and Quill. `Ctrl+B` focuses the question box. `B` opens or hides the current guide. Settings shows the active guide’s name next to the reactions switch.
+
+### Arrange the dashboard
+
+Choose **Layout** at the bottom of the window or press `Ctrl+L`. Drag a tile to change its position and drag its edge to resize. Use the tile menu to hide a graph and **Add back** to restore it. The process table fills the space left by hidden graphs. The layout belongs to **This PC** across all themes. Swarm retains its combined view.
+
+- **Presets** offers Reset, Essentials, Compute, Transfers and Processes only.
+- Use `←` or `→` to select a tile, `Shift` with an arrow to move it, `+` or `−` to resize it and `Delete` to hide it. `A` moves focus to **Add back**.
+- `Ctrl+Z` undoes an edit. `Ctrl+Y` or `Ctrl+Shift+Z` redoes it. **Done** or `Ctrl+Enter` applies the layout. **Cancel** or `Esc` discards the draft.
+
 ### Keep monitoring in the background
 
 Click **X** or press `Ctrl+W` to hide the monitor in the Windows notification area. Current sampling and any enabled recording continue. Click the WinRes icon, use **Show** in its menu or reopen the EXE without arguments to restore the window. Check the overflow area if the icon is hidden. If the icon cannot be created WinRes minimizes instead. To exit, use `Ctrl+Q`, `Alt+F4` or **Quit** on the icon. Exit the old version before replacing the EXE.
@@ -213,7 +227,8 @@ A branch includes its own usage and the usage of all visible and folded descenda
 | --- | --- |
 | `Space` | Pause or resume sampling |
 | `1` through `6` | CPU, GPU, memory, power, network or disk details |
-| `B` / `Ctrl+B` | Toggle Byte / focus Byte’s question box |
+| `B` / `Ctrl+B` | Toggle the guide / focus its question box |
+| `Ctrl+L` | Edit the local dashboard layout |
 | `Ctrl+9` | Open local App Patterns |
 | `M` / `Ctrl+K` | Toggle the machine list / open Swarm |
 | `Ctrl+R` | Open the report for live tasks or saved history |
@@ -242,7 +257,10 @@ The footer, Settings and the six detail panels share one graph range. WinRes kee
 
 ## Launch options
 
+`--theme ID` previews a built-in or installed theme in that window. It preserves the saved choice until you explicitly pick a theme. Use [theme set](CLI.md#choose-a-theme) to change the saved choice from PowerShell.
+
 ```powershell
+.\WinRes.exe --theme cascade
 .\WinRes.exe --view byte
 .\WinRes.exe --view containers
 .\WinRes.exe --view processes --size 1440x900

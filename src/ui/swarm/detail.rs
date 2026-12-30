@@ -16,13 +16,14 @@ pub(super) fn readout(data: Reading, metric: Metric) -> Option<f32> {
 }
 
 fn card(ui: &Ui, area: Rect, icon: Glyph, name: &str, traces: &[Trace], current: Option<Reading>) {
+    let pal = palette(ui.ctx());
     let p = ui.painter();
     let color = traces[0].color;
-    panel(p, area, EDGE, INSET);
+    panel(p, area, pal.edge, pal.inset);
     let r = area.shrink(14.);
     let y = r.top() + 10.;
     icon.paint(p, pos2(r.left() + 10., y), 19., color);
-    let title = left(p, r.left() + 28., y, name, pixel(21.), BRIGHT);
+    let title = left(p, r.left() + 28., y, name, pal.display(21.), pal.bright);
     let plot = r.with_min_y(y + 43.);
     let selected = draw_graph(ui, plot, traces, traces.len() > 1, true);
     let stamp = selected.map(|s| s.label()).unwrap_or_else(|| {
@@ -43,7 +44,7 @@ fn card(ui: &Ui, area: Rect, icon: Glyph, name: &str, traces: &[Trace], current:
         ),
         &stamp,
         mono(12.),
-        MUTED,
+        pal.muted,
         true,
     );
     let width = r.width() / traces.len() as f32;
@@ -54,7 +55,7 @@ fn card(ui: &Ui, area: Rect, icon: Glyph, name: &str, traces: &[Trace], current:
             None => current.and_then(|v| readout(v, t.metric)),
         };
         let label = if traces.len() > 1 { t.name } else { "Use" };
-        let txt = left(p, x, y + 24., label, sans(12.5), MUTED);
+        let txt = left(p, x, y + 24., label, sans(12.5), pal.muted);
         fit(
             p,
             rect(
@@ -74,8 +75,9 @@ fn card(ui: &Ui, area: Rect, icon: Glyph, name: &str, traces: &[Trace], current:
 // The live table is separate from optional process digests. A closed or paused session
 // must not redisplay any previous process names.
 fn processes(ui: &Ui, area: Rect, peer: &Peer, now: Instant, paused: bool) {
+    let pal = palette(ui.ctx());
     let p = ui.painter();
-    panel(p, area, EDGE, INSET);
+    panel(p, area, pal.edge, pal.inset);
     let r = area.shrink2(vec2(15., 7.));
     let y = r.top() + 12.;
     let l = r.left();
@@ -83,10 +85,10 @@ fn processes(ui: &Ui, area: Rect, peer: &Peer, now: Instant, paused: bool) {
     let compact = r.width() < 500.;
     let cpu = r.right() - if compact { 83. } else { 151. };
     let mem = r.right();
-    Glyph::Task.paint(p, pos2(l + 9., y), 18., VIOLET);
-    let title = left(p, l + 27., y, "TOP PROCESSES", pixel(21.), BRIGHT);
+    Glyph::Task.paint(p, pos2(l + 9., y), 18., pal.secondary);
+    let title = left(p, l + 27., y, "TOP PROCESSES", pal.display(21.), pal.bright);
     if !compact {
-        right(p, pid, y, "PID", sans(12.), MUTED);
+        right(p, pid, y, "PID", sans(12.), pal.muted);
     }
     let grouped = peer
         .data(now, paused)
@@ -103,7 +105,7 @@ fn processes(ui: &Ui, area: Rect, peer: &Peer, now: Instant, paused: bool) {
             "CPU · host"
         },
         sans(12.),
-        MUTED,
+        pal.muted,
     );
     right(
         p,
@@ -111,9 +113,9 @@ fn processes(ui: &Ui, area: Rect, peer: &Peer, now: Instant, paused: bool) {
         y,
         if compact { "RAM" } else { "Resident RAM" },
         sans(12.),
-        MUTED,
+        pal.muted,
     );
-    hline(p, l, y + 16., r.width(), LINE);
+    hline(p, l, y + 16., r.width(), pal.line);
     let list = peer.watch.processes();
     let tasks = list.as_deref().unwrap_or_default();
     let current = peer.data(now, paused);
@@ -136,7 +138,14 @@ fn processes(ui: &Ui, area: Rect, peer: &Peer, now: Instant, paused: bool) {
     };
     if let Some(message) = message {
         if compact {
-            fit(p, r.with_min_y(y + 20.), message, sans(12.5), MUTED, false);
+            fit(
+                p,
+                r.with_min_y(y + 17.),
+                message,
+                sans(12.5),
+                pal.muted,
+                false,
+            );
             return;
         }
         center(
@@ -145,7 +154,7 @@ fn processes(ui: &Ui, area: Rect, peer: &Peer, now: Instant, paused: bool) {
             r.center().y + 14.,
             message,
             sans(13.5),
-            MUTED,
+            pal.muted,
         );
         return;
     }
@@ -161,7 +170,7 @@ fn processes(ui: &Ui, area: Rect, peer: &Peer, now: Instant, paused: bool) {
             fill(
                 p,
                 rect(l - 6., y - dy * 0.5, r.width() + 12., dy),
-                blend(INSET, RAISED, 0.50),
+                blend(pal.inset, pal.raised, 0.50),
             );
         }
         if compact {
@@ -170,34 +179,48 @@ fn processes(ui: &Ui, area: Rect, peer: &Peer, now: Instant, paused: bool) {
                 rect(l, y - dy / 2., cpu - l - 62., dy),
                 &task.name,
                 sans(13.),
-                INK,
+                pal.text,
                 false,
             );
-            right(p, cpu, y, fmt::percent(Some(task.cpu)), mono(12.), MINT);
-            right(p, mem, y, fmt::sized(task.rss), mono(12.), BLUE);
+            right(
+                p,
+                cpu,
+                y,
+                fmt::percent(Some(task.cpu)),
+                mono(12.),
+                pal.accent,
+            );
+            right(p, mem, y, fmt::sized(task.rss), mono(12.), pal.memory);
             continue;
         }
-        right(p, l + 12., y, i + 1, mono(12.), MUTED);
+        right(p, l + 12., y, i + 1, mono(12.), pal.muted);
         fit(
             p,
             rect(l + 28., y - dy * 0.5, pid - l - 125., dy),
             &task.name,
             sans(13.5),
-            INK,
+            pal.text,
             false,
         );
-        right(p, pid, y, task.pid, mono(12.5), MUTED);
+        right(p, pid, y, task.pid, mono(12.5), pal.muted);
         let bar = rect(bar_x, y - 2.5, bar_width, 5.);
-        fill(p, bar, EDGE);
+        fill(p, bar, pal.edge);
         if task.cpu > 0. {
             fill(
                 p,
                 bar.with_max_x(bar_x + (bar_width * task.cpu / 100.).max(1.)),
-                MINT,
+                pal.accent,
             );
         }
-        right(p, cpu, y, fmt::percent(Some(task.cpu)), mono(13.), MINT);
-        right(p, mem, y, fmt::sized(task.rss), mono(13.), BLUE);
+        right(
+            p,
+            cpu,
+            y,
+            fmt::percent(Some(task.cpu)),
+            mono(13.),
+            pal.accent,
+        );
+        right(p, mem, y, fmt::sized(task.rss), mono(13.), pal.memory);
     }
 }
 
@@ -209,8 +232,9 @@ impl View {
         idx: usize,
         history: &History,
         window: u64,
-        local: (Color32, &str),
+        local: (Tone, &str),
     ) -> Action {
+        let pal = palette(ui.ctx());
         let p = &ui.painter().clone();
         let x = r.left();
         let y = r.top() + 20.;
@@ -239,7 +263,7 @@ impl View {
         } else {
             hint
         };
-        let color = state.map_or(local.0, |s| s.1);
+        let color = state.map_or(local.0, |s| s.1).color(&pal);
         fill(p, rect(x, y - 4., 8., 8.), color);
         let mut start = x + 17.;
         if let Some((label, _)) = state.filter(|s| s.0 != "Live") {
@@ -250,7 +274,7 @@ impl View {
             rect(start, y - 12., switch.left() - start - 13., 24.),
             name,
             sans(17.),
-            BRIGHT,
+            pal.bright,
             false,
         );
         fit(
@@ -258,7 +282,11 @@ impl View {
             rect(x, y + 11., r.width(), 23.),
             error.unwrap_or(&hint),
             sans(13.),
-            if error.is_some() { CORAL } else { MUTED },
+            if error.is_some() {
+                pal.danger
+            } else {
+                pal.muted
+            },
             false,
         );
         let mut start = false;
@@ -270,7 +298,7 @@ impl View {
                 edit,
                 "Edit",
                 Glyph::Edit,
-                VIOLET,
+                pal.secondary,
                 "Edit this saved SSH host",
             ) {
                 self.edit(Some(idx - 1));
@@ -286,7 +314,7 @@ impl View {
                         connect,
                         "Connect",
                         Glyph::Play,
-                        MINT,
+                        pal.accent,
                         "Connect over SSH now",
                     )
                 })
@@ -298,7 +326,7 @@ impl View {
                         disconnect,
                         "Disconnect",
                         Glyph::Pause,
-                        GOLD,
+                        pal.warning,
                         "Disconnect until you reconnect or restart WinRes",
                     )
                 })
@@ -351,7 +379,7 @@ impl View {
             cell(0., 0.),
             Glyph::Cpu,
             "CPU",
-            &[trace("CPU", Metric::Cpu, MINT)],
+            &[trace("CPU", Metric::Cpu, pal.accent)],
             current,
         );
         card(
@@ -359,7 +387,7 @@ impl View {
             cell(1., 0.),
             Glyph::Ram,
             "MEMORY",
-            &[trace("Memory", Metric::Memory, BLUE)],
+            &[trace("Memory", Metric::Memory, pal.memory)],
             current,
         );
         card(
@@ -368,8 +396,8 @@ impl View {
             Glyph::Drive,
             "DISK I/O",
             &[
-                trace("Read", Metric::Read, CORAL),
-                trace("Write", Metric::Write, GOLD),
+                trace("Read", Metric::Read, pal.danger),
+                trace("Write", Metric::Write, pal.warning),
             ],
             current,
         );
@@ -379,8 +407,8 @@ impl View {
             Glyph::Network,
             "NETWORK",
             &[
-                trace("Down", Metric::Download, CYAN),
-                trace("Up", Metric::Upload, PINK),
+                trace("Down", Metric::Download, pal.network),
+                trace("Up", Metric::Upload, pal.upload),
             ],
             current,
         );

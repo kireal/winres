@@ -1,6 +1,7 @@
 //! Original 12-pixel equipment and command sprites. Ink, highlight and
 //! shadow share the panel's palette. Runs keep the geometry small.
-use super::style::blend;
+mod symbol;
+use super::style::{Skin, blend, palette};
 use eframe::egui::{Color32, Painter, Pos2, Rect, pos2};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
@@ -452,6 +453,12 @@ impl Glyph {
     }
 
     pub fn paint(self, p: &Painter, center: Pos2, size: f32, ink: Color32) {
+        if matches!(
+            palette(p.ctx()).id,
+            Skin::Expanse | Skin::Cascade | Skin::Studio
+        ) {
+            return symbol::paint(self, p, center, size, ink);
+        }
         let rows = self.art();
         let w = rows[0].len();
         let resolution = w.max(rows.len()) as f32;

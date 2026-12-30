@@ -361,6 +361,7 @@ impl Byte {
     }
 
     pub(super) fn task_details(&mut self, ui: &mut Ui, p: &Painter, r: Rect, tight: bool) {
+        let pal = palette(ui.ctx());
         let footer = r.with_min_y(r.bottom() - 30.);
         let report = footer.with_min_x(footer.right() - 111.);
         self.tasks.report = crate::ui::swarm::pill(
@@ -368,7 +369,7 @@ impl Byte {
             report,
             "Task report",
             Glyph::Time,
-            VIOLET,
+            pal.secondary,
             "Compare all tasks or select a machine",
         );
         let Some(data) = self.tasks.data.as_ref() else {
@@ -386,7 +387,7 @@ impl Byte {
             footer.center().y,
             coverage,
             mono(12.),
-            if n < expected { GOLD } else { MUTED },
+            if n < expected { pal.warning } else { pal.muted },
         );
         let header = r.with_max_y(r.top() + 32.);
         left(
@@ -398,8 +399,8 @@ impl Byte {
             } else {
                 "TASKS BY AGENT"
             },
-            pixel(19.),
-            BRIGHT,
+            pal.display(19.),
+            pal.bright,
         );
         right(
             p,
@@ -407,7 +408,7 @@ impl Byte {
             header.center().y,
             "CPU / RAM",
             mono(11.),
-            MUTED,
+            pal.muted,
         );
         let rows = &self.tasks.rows;
         let ram = words(&self.tasks.query.to_lowercase()).any(|w| matches!(w, "ram" | "memory"));
@@ -419,7 +420,7 @@ impl Byte {
                 body.center().y,
                 "No measured tasks",
                 sans(13.),
-                MUTED,
+                pal.muted,
             );
             return;
         }
@@ -449,9 +450,9 @@ impl Byte {
                     );
                     let res = click(ui, row, ("task-total", title, host));
                     let p = ui.painter();
-                    hline(p, row.left(), row.top(), row.width(), LINE);
+                    hline(p, row.left(), row.top(), row.width(), pal.line);
                     if res.hovered() {
-                        fill(p, row, RAISED);
+                        fill(p, row, pal.raised);
                     }
                     let cell = row.with_min_x(row.right() - 104.);
                     fit(
@@ -459,7 +460,7 @@ impl Byte {
                         row.with_max_x(cell.left() - 4.),
                         title,
                         sans(13.),
-                        VIOLET,
+                        pal.secondary,
                         false,
                     );
                     let partial = group.partial;
@@ -468,7 +469,7 @@ impl Byte {
                         cell.translate(vec2(0., -8.)),
                         &format!("{} cores", brief::value(cost, partial, true)),
                         mono(12.),
-                        MINT,
+                        pal.accent,
                         true,
                     );
                     fit(
@@ -476,7 +477,7 @@ impl Byte {
                         cell.translate(vec2(0., 9.)),
                         &brief::value(cost, partial, false),
                         mono(12.),
-                        BLUE,
+                        pal.memory,
                         true,
                     );
                     if res

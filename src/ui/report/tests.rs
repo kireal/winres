@@ -1,7 +1,7 @@
 use super::*;
 use crate::ui::{
     Dialog,
-    tests::{click_label, fixture, key, labels, render},
+    tests::{click_label, designs, fixture, guide_navigation::check_avatar, key, labels, render},
 };
 use eframe::egui::Event as Input;
 
@@ -85,6 +85,62 @@ fn loaded(data: Report) -> State {
     state
 }
 
+const TRACKS: [(&str, Metric); 5] = [
+    ("Free RAM", Metric::Ram),
+    ("Network", Metric::Network),
+    ("Disk I/O", Metric::Disk),
+    ("Job fit", Metric::Fit(Profile::RustBuild)),
+    ("Apps", Metric::AppCpu),
+];
+
+#[test]
+fn report_footers_follow_the_theme_across_history_and_frozen_tasks() {
+    let (ctx, mut app) = fixture();
+    let size = vec2(1100., 720.);
+    app.private = true;
+    app.byte.enabled = false;
+    app.dialog = Some(Dialog::Report);
+    app.report = loaded(sample(4, 60, 1));
+
+    let check = |app: &mut crate::ui::App, edge: f32| {
+        let frame = render(&ctx, app, size, vec![]);
+        let (_, r) = check_avatar(&ctx, &frame, app.theme.id, edge);
+        assert!(r.center().y > size.y * 0.6, "expected the footer portrait");
+        if !app.report.is_tasks() && app.report.replay.metric.is_app() {
+            let picker = labels(&frame).find(|(s, _)| *s == "cargo").unwrap().1;
+            assert!(
+                frame.shapes.iter().any(|s| {
+                    matches!(&s.shape, Shape::Rect(field)
+                    if field.rect.contains_rect(picker)
+                        && field.rect.height() < 32.
+                        && field.fill == app.theme.raised)
+                }),
+                "the app picker must use the active theme"
+            );
+        }
+    };
+    for theme in designs() {
+        app.theme = theme;
+        app.theme.install(&ctx);
+        // The guide follows theme changes even while the readings are frozen.
+        if app.report.is_tasks() {
+            check(&mut app, 40.);
+            click_label(&ctx, &mut app, size, "History");
+        }
+        for (label, metric) in TRACKS.into_iter().chain([("CPU", Metric::Cpu)]) {
+            click_label(&ctx, &mut app, size, label);
+            assert_eq!(app.report.replay.metric, metric);
+            check(&mut app, 48.);
+        }
+        click_label(&ctx, &mut app, size, "Tasks now");
+        assert!(app.report.tasks_live());
+        check(&mut app, 40.);
+        click_label(&ctx, &mut app, size, "Freeze");
+        assert!(!app.report.tasks_live());
+        check(&mut app, 40.);
+    }
+}
+
 #[test]
 fn frozen_replay_supports_motion_keys_gaps_and_clicks_without_requerying() {
     let size = vec2(1100., 720.);
@@ -108,13 +164,7 @@ fn frozen_replay_supports_motion_keys_gaps_and_clicks_without_requerying() {
     frame(&mut app, vec![Input::PointerMoved(pos2(530., y))]);
     assert_eq!(app.report.replay.host, 0);
     assert!((23..35).contains(&app.report.replay.bin));
-    for (label, metric) in [
-        ("Free RAM", Metric::Ram),
-        ("Network", Metric::Network),
-        ("Disk I/O", Metric::Disk),
-        ("Job fit", Metric::Fit(Profile::RustBuild)),
-        ("Apps", Metric::AppCpu),
-    ] {
+    for (label, metric) in TRACKS {
         click_label(&ctx, &mut app, size, label);
         assert_eq!(app.report.replay.metric, metric);
         if matches!(metric, Metric::Fit(_)) {
@@ -157,6 +207,14 @@ fn weekly_replay_reveals_offscreen_hosts_and_survives_missing_names() {
         let (ctx, mut app) = fixture();
         app.dialog = Some(Dialog::Report);
         let mut data = sample(count, 10080, 60);
+        data.events.push(Event {
+            host: count as i64,
+            at_ms: data.start_ms + 125 * 60_000,
+            kind: Kind::DiskPeak,
+            value: 450_000_000.,
+            baseline: None,
+            leaders: Vec::new(),
+        });
         data.apps.clear();
         for host in &mut data.hosts {
             host.points.last_mut().unwrap().coverage_pct = 0.;
@@ -166,6 +224,24 @@ fn weekly_replay_reveals_offscreen_hosts_and_survives_missing_names() {
         click_label(&ctx, &mut app, size, "Apps");
         let out = render(&ctx, &mut app, size, vec![]);
         assert!(labels(&out).any(|(s, _)| s.contains("No saved names")));
+        for prefix in ["CPU jump", "Peak I/O"] {
+            assert!(
+                out.shapes.iter().any(|shape| {
+                    matches!(&shape.shape, Shape::Text(t)
+                    if t.galley.text().starts_with(prefix)
+                        && t.galley.text().ends_with(&format!("Test host {count}"))
+                        && !t.galley.elided)
+                }),
+                "truncated {prefix} host at {size:?}"
+            );
+        }
+        let disk = labels(&out)
+            .find(|(s, _)| s.starts_with("Peak I/O"))
+            .unwrap()
+            .0;
+        click_label(&ctx, &mut app, size, disk);
+        assert_eq!(app.report.replay.metric, Metric::Disk);
+        assert_eq!(app.report.replay.bin, 2);
         let jump = labels(&out)
             .find(|(s, _)| s.starts_with("CPU jump"))
             .unwrap()
@@ -275,6 +351,7 @@ fn app_picker_changes_the_track_and_keeps_a_frozen_cursor() {
     let cursor = app.report.replay.bin;
     let output = render(&ctx, &mut app, size, vec![]);
     assert!(labels(&output).any(|(s, _)| s == "15.5%"));
+    assert!(labels(&output).any(|(s, _)| s.ends_with("1 appearance")));
     assert!(
         labels(&output).any(
             |(s, _)| s.contains("15.5% host CPU when listed") && s.contains("9.0 MiB peak RAM")
@@ -370,13 +447,18 @@ fn an_empty_archive_offers_settings_without_turning_on_recording() {
         let frame = render(&ctx, &mut app, size, vec![]);
         assert!(labels(&frame).any(|(s, _)| s == "No history saved yet"));
         click_label(&ctx, &mut app, size, "History settings");
-        assert_eq!(app.dialog, Some(Dialog::Recording));
+        assert_eq!(
+            app.dialog,
+            Some(Dialog::Recording {
+                from_settings: false
+            })
+        );
         assert_eq!(app.recorder.mode, crate::archive::Mode::Off);
     }
 }
 
 #[test]
-fn tasks_now_works_from_this_mac_and_returns_to_the_same_history_cursor() {
+fn tasks_now_works_from_this_pc_and_returns_to_the_same_history_cursor() {
     let size = vec2(960., 630.);
     let (ctx, mut app) = fixture();
     app.private = true;

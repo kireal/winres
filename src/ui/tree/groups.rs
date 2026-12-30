@@ -425,6 +425,7 @@ impl Usage {
 
 impl Group {
     pub fn header(&self, ui: &Ui, r: Rect, closed: bool, compact: bool) -> bool {
+        let pal = palette(ui.ctx());
         let usage = &self.usage;
         let p = ui.painter();
         let res = click(ui, r, ("launcher", &self.id));
@@ -437,15 +438,19 @@ impl Group {
         fill(
             p,
             r,
-            blend(PANEL, CYAN, if res.hovered() { 0.20 } else { 0.11 }),
+            blend(
+                pal.panel,
+                pal.network,
+                if res.hovered() { 0.20 } else { 0.11 },
+            ),
         );
-        hline(p, r.left(), r.bottom() - 1., r.width(), EDGE);
+        hline(p, r.left(), r.bottom() - 1., r.width(), pal.edge);
         let y = r.center().y;
         let x = r.left() + 18.;
         if closed {
-            Glyph::ArrowRight.paint(p, pos2(x, y), 11., CYAN);
+            Glyph::ArrowRight.paint(p, pos2(x, y), 11., pal.network);
         } else {
-            Glyph::Down.paint(p, pos2(x, y), 11., CYAN);
+            Glyph::Down.paint(p, pos2(x, y), 11., pal.network);
         }
         let hosts = usage.hosts;
         let count = if usage.active < hosts {
@@ -457,13 +462,13 @@ impl Group {
         };
         let measures = if compact {
             let pct = usage.value(usage.cpu_count, fmt::percent(Some(usage.cpu)));
-            right(p, r.right() - 6., y, pct, mono(12.), MINT).left() - 10.
+            right(p, r.right() - 6., y, pct, mono(12.), pal.accent).left() - 10.
         } else {
             let ram = usage.value(usage.ram_count, fmt::sized(usage.ram));
             let cores = usage.value(usage.cpu_count, format!("{:.2} cores", usage.cpu));
             let columns = rows::columns(r, true);
-            fit(p, columns[5], &ram, mono(12.5), BLUE, true);
-            fit(p, columns[4], &cores, mono(12.5), MINT, true);
+            fit(p, columns[5], &ram, mono(12.5), pal.memory, true);
+            fit(p, columns[4], &cores, mono(12.5), pal.accent, true);
             columns[4].left() - 8.
         };
         let noun = if usage.count == 1 {
@@ -482,7 +487,7 @@ impl Group {
         } else {
             format!("{tag}  ·  {count}  ·  {} {noun}", usage.count)
         };
-        let mut right_edge = right(p, measures, y, info, mono(12.), MUTED).left() - 9.;
+        let mut right_edge = right(p, measures, y, info, mono(12.), pal.muted).left() - 9.;
         if right_edge - x > if compact { 210. } else { 250. } {
             right_edge = crate::ui::activity::tag(p, right_edge, y, usage.work);
         }
@@ -491,7 +496,7 @@ impl Group {
             rect(x + 15., y - 11., right_edge - x - 15., 22.),
             &self.title,
             sans(if compact { 13. } else { 14.5 }),
-            CYAN,
+            pal.network,
             false,
         );
         let basis = match &self.id.0 {
@@ -550,7 +555,7 @@ mod tests {
             id: m.id.clone(),
             host: Some([i; 32]),
             title: "Same label".into(),
-            state: ("LIVE".into(), MINT),
+            state: ("LIVE".into(), Tone::Live),
             capacity: Some(4. * (1. + f32::from(i))),
             memory: Some(1000),
             eligible: true,

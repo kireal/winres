@@ -132,19 +132,38 @@ try {
     if (-not $binary -or -not $icon) { throw 'Cargo did not report both the WinRes executable and icon.' }
 
     [void][IO.Directory]::CreateDirectory($dist)
-    [void][IO.Directory]::CreateDirectory((Join-Path $dist 'docs\agent'))
     $exe = Join-Path $dist 'WinRes.exe'
     Copy-Item -LiteralPath $binary -Destination $exe -Force
     Copy-Item -LiteralPath $icon -Destination (Join-Path $dist 'WinRes.ico') -Force
     foreach ($file in @('README.md', 'CONTRIBUTING.md', 'LICENSE')) {
         Copy-Item -LiteralPath (Join-Path $root $file) -Destination $dist -Force
     }
-    $docs = @(
-        'WinRes.png', 'CPU.png', 'Containers.png', 'SwarmOverview.png', 'SwarmReport.png', 'Agents.png', 'Tasks.png', 'Fleets.png',
-        'Sources.md', 'Guide.md', 'CLI.md', 'SwarmAnalytics.md', 'Viewer.md', 'SwarmProtocol.md', 'agent/SKILL.md'
+    # Use the same explicit file set in the portable ZIP and the source ZIP.
+    # Nothing is discovered under the account's installed theme directory.
+    $extras = @(
+        'docs/WinRes.png', 'docs/CPU.png', 'docs/Containers.png', 'docs/SwarmOverview.png',
+        'docs/SwarmReport.png', 'docs/Agents.png', 'docs/Tasks.png', 'docs/Fleets.png',
+        'docs/Sources.md', 'docs/Guide.md', 'docs/CLI.md', 'docs/SwarmAnalytics.md',
+        'docs/Viewer.md', 'docs/SwarmProtocol.md', 'docs/agent/SKILL.md', 'docs/Themes.md',
+        'docs/themes/index.html', 'docs/themes/gallery.css', 'docs/themes/gallery.js',
+        'docs/theme-packs/aurora/theme.json', 'docs/theme-packs/aurora/lumi.png', 'docs/theme-packs/aurora/header.png',
+        'docs/theme-packs/fluent/theme.json', 'docs/theme-packs/fluent/pulse.png', 'docs/theme-packs/fluent/mark.png',
+        'themes/README.md', 'themes/schema.json',
+        'themes/night/theme.json', 'themes/night/mark.png', 'themes/night/skyline.png', 'themes/night/byte.png',
+        'themes/expanse/theme.json', 'themes/expanse/orbit.png', 'themes/expanse/vega.png',
+        'themes/winamp/theme.json', 'themes/winamp/riff.png',
+        'themes/cascade/theme.json', 'themes/cascade/mark.png', 'themes/cascade/summit.png', 'themes/cascade/skye.png',
+        'themes/studio/theme.json', 'themes/studio/quill.png'
     )
-    foreach ($asset in $docs) {
-        Copy-Item -LiteralPath (Join-Path $root "docs\$asset") -Destination (Join-Path $dist "docs\$asset") -Force
+    foreach ($theme in 'night','expanse','winamp','cascade','studio','fluent') {
+        foreach ($view in 'dashboard','compact','edit','layout','settings','cpu','gpu','memory','power','network','disk') {
+            $extras += "docs/themes/$theme-$view.png"
+        }
+    }
+    foreach ($asset in $extras) {
+        $destination = Join-Path $dist $asset
+        [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($destination))
+        Copy-Item -LiteralPath (Join-Path $root $asset) -Destination $destination -Force
     }
     & (Join-Path $root 'scripts\Notices.ps1') -Path (Join-Path $dist 'THIRD-PARTY.txt')
 
@@ -160,7 +179,7 @@ try {
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $portableFiles = @(
         'WinRes.exe', 'WinRes.ico', 'README.md', 'CONTRIBUTING.md', 'LICENSE', 'THIRD-PARTY.txt'
-    ) + @($docs | ForEach-Object { "docs/$_" })
+    ) + $extras
     $sysroot = (& rustc.exe --print sysroot)
     if ($LASTEXITCODE -ne 0) { throw 'Unable to locate the Rust toolchain' }
     $runtimeNotices = Join-Path $sysroot 'share\doc\rust\COPYRIGHT-library.html'
@@ -172,7 +191,8 @@ try {
     $sourceFiles = @(
         '.gitattributes', '.github/workflows/windows.yml', 'CONTRIBUTING.md', 'LICENSE', 'THIRD-PARTY.txt',
         '.gitignore', 'Cargo.toml', 'Cargo.lock', 'build.rs', 'build.ps1', 'scripts/Notices.ps1',
-        'README.md', 'scripts/Test-Viewer.ps1', 'scripts/viewer-cases.js', 'scripts/Test-Cli.ps1',
+        'README.md', 'examples/paint_cascade.rs', 'scripts/gallery-cases.js',
+        'scripts/Test-Viewer.ps1', 'scripts/viewer-cases.js', 'scripts/Test-Cli.ps1',
         'native/swarm.c', 'native/tasks.h', 'native/volume.h', 'scripts/build-sampler.sh',
         'assets/swarm.sha256', 'assets/swarm.b64',
         'assets/lookout.rs', 'assets/mascot.rs', 'assets/skyline.rs',
@@ -181,7 +201,7 @@ try {
         'assets/fonts/JetBrainsMono-Medium.ttf', 'assets/fonts/jetbrainsmono-OFL.txt',
         'assets/licenses/accesskit-LICENSE.chromium', 'assets/licenses/rust-LICENSE-MIT'
     )
-    $sourceFiles += $docs | ForEach-Object { "docs/$_" }
+    $sourceFiles += $extras
     $patterns = @('*.rs', '*.awk', '*.sql', '*.ps1', '*.sh', '*.js', '*.css', '*.html', '*.webmanifest')
     if (Test-Path -LiteralPath (Join-Path $root '.git')) {
         # Exclude untracked experiments when packaging a working checkout.

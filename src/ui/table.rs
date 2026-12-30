@@ -287,10 +287,11 @@ impl Table {
         inside: Rect,
         icons: &mut IconCache,
     ) -> Option<Identity> {
+        let pal = palette(ui.ctx());
         let p = ui.painter().clone();
         let header = inside.with_max_y(inside.top() + 30.);
-        fill(&p, header, RAISED);
-        hline(&p, header.left(), header.bottom(), header.width(), EDGE);
+        fill(&p, header, pal.raised);
+        hline(&p, header.left(), header.bottom(), header.width(), pal.edge);
         let columns = columns(header.shrink2(vec2(10.0, 0.0)), self.power_column());
         let small = inside.width() < 1150.0;
         let size = if small { 12.0 } else { 13.0 };
@@ -300,14 +301,14 @@ impl Table {
             let current = self.sort.column == col;
             let hot = response.hovered() || response.has_focus();
             let color = if current {
-                MINT
+                pal.accent
             } else if hot {
-                BRIGHT
+                pal.bright
             } else {
-                MUTED
+                pal.muted
             };
             if hot {
-                fill(&p, cell, EDGE);
+                fill(&p, cell, pal.edge);
             }
             let label = match col {
                 Column::Read if io_only => "I/O read",
@@ -336,13 +337,13 @@ impl Table {
                 } else {
                     text.left() - 10.0
                 };
-                arrow.paint(&p, pos2(x, y), 11.0, MINT);
+                arrow.paint(&p, pos2(x, y), 11.0, pal.accent);
                 hline(
                     &p,
                     cell.left() + 3.0,
                     cell.bottom() - 1.0,
                     cell.width() - 6.0,
-                    MINT,
+                    pal.accent,
                 );
             }
             let hint = match (self.grouped, col) {
@@ -373,6 +374,9 @@ impl Table {
         }
 
         let body = inside.with_min_y(header.bottom() + 1.0);
+        if pal.id == Skin::Winamp {
+            fill(&p, body, pal.inset);
+        }
         if self.order.is_empty() {
             let text = if self.invalid {
                 "Incomplete filter. Try cpu >= 2 or ram > 1g"
@@ -389,7 +393,7 @@ impl Table {
                 body.center().y,
                 text,
                 sans(14.0),
-                MUTED,
+                pal.muted,
             );
             return None;
         }
@@ -432,25 +436,17 @@ impl Table {
                 let selected = self.selected.as_ref().is_some_and(|id| row.matches(id));
                 let res = click(ui, r, (row.pid, row.started, self.grouped));
                 if selected || res.hovered() || res.has_focus() {
-                    fill(
-                        &p,
-                        r,
-                        if selected {
-                            rgb(0x1a3541)
-                        } else {
-                            rgb(0x1b2b42)
-                        },
-                    );
+                    fill(&p, r, if selected { pal.selected } else { pal.hover });
                     if selected {
-                        fill(&p, r.with_max_x(r.left() + 3.0), MINT);
+                        fill(&p, r.with_max_x(r.left() + 3.0), pal.accent);
                     }
                 } else if i % 2 == 1 {
-                    fill(&p, r, rgb(0x0e1728));
+                    fill(&p, r, pal.stripe);
                 }
                 for &(col, header) in &columns {
                     let cell = rect(header.left(), y, header.width(), row_h);
                     if col == Column::Name {
-                        name_cell(&p, cell, row, icons);
+                        name_cell(&p, cell, row, icons, &pal);
                     } else if self.grouped && col == Column::Pid {
                         right(
                             &p,
@@ -458,10 +454,10 @@ impl Table {
                             cell.center().y,
                             row.count,
                             mono(if small { 11.5 } else { 13.0 }),
-                            if row.count > 1 { MINT } else { MUTED },
+                            if row.count > 1 { pal.accent } else { pal.muted },
                         );
                     } else {
-                        value_cell(&p, cell, row, col, small, col == self.sort.column);
+                        value_cell(&p, cell, row, col, small, col == self.sort.column, &pal);
                     }
                 }
                 if res.clicked() {
@@ -513,7 +509,7 @@ fn columns(r: Rect, power: Column) -> Vec<(Column, Rect)> {
     }
     columns
 }
-fn name_cell(p: &Painter, cell: Rect, row: &Row, icons: &mut IconCache) {
+fn name_cell(p: &Painter, cell: Rect, row: &Row, icons: &mut IconCache, pal: &Palette) {
     let y = cell.center().y;
     let c = pos2(cell.left() + 16.0, y);
     if let Some(id) = icons.get(row.pid, row.started, &row.name) {
@@ -524,27 +520,32 @@ fn name_cell(p: &Painter, cell: Rect, row: &Row, icons: &mut IconCache) {
             Color32::WHITE,
         );
     } else {
-        Glyph::App.paint(p, c, 17.0, if row.pid <= 4 { BLUE } else { DIM });
+        Glyph::App.paint(p, c, 17.0, if row.pid <= 4 { pal.memory } else { pal.dim });
     }
     let area = cell
         .with_min_x(cell.left() + 33.0)
         .with_max_x(cell.right() - 6.0);
-    if row.count > 1 {
-        fit(p, area, &row.name, sans(14.0), INK, false);
+    let ink = if pal.id == Skin::Winamp {
+        pal.accent
     } else {
-        super::activity::name(p, area, &row.name, INK);
+        pal.text
+    };
+    if row.count > 1 {
+        fit(p, area, &row.name, sans(14.0), ink, false);
+    } else {
+        super::activity::name(p, area, &row.name, ink);
     }
 }
-pub fn column_color(col: Column) -> Color32 {
+pub fn column_color(pal: &Palette, col: Column) -> Color32 {
     match col {
-        Column::Cpu => MINT,
-        Column::Ram => BLUE,
-        Column::Gpu | Column::Vram => VIOLET,
-        Column::Power | Column::CpuPower | Column::GpuPower => GOLD,
-        Column::Net => CYAN,
-        Column::Read => CORAL,
-        Column::Write => PINK,
-        _ => INK,
+        Column::Cpu => pal.accent,
+        Column::Ram => pal.memory,
+        Column::Gpu | Column::Vram => pal.secondary,
+        Column::Power | Column::CpuPower | Column::GpuPower => pal.warning,
+        Column::Net => pal.network,
+        Column::Read => pal.danger,
+        Column::Write => pal.upload,
+        _ => pal.text,
     }
 }
 pub fn cell_text(row: &Row, col: Column) -> String {
@@ -571,18 +572,26 @@ pub fn cell_text(row: &Row, col: Column) -> String {
         Column::Threads => row.threads.to_string(),
     }
 }
-fn value_cell(p: &Painter, r: Rect, row: &Row, col: Column, small: bool, sorted: bool) {
+fn value_cell(
+    p: &Painter,
+    r: Rect,
+    row: &Row,
+    col: Column,
+    small: bool,
+    sorted: bool,
+    pal: &Palette,
+) {
     let numeric = row.numeric(col);
     let value = numeric.unwrap_or(0.0);
-    let accent = column_color(col);
+    let accent = column_color(pal, col);
     let color = if value == 0.0 {
-        DIM
+        pal.dim
     } else if matches!(col, Column::Pid | Column::Threads) {
-        MUTED
+        pal.muted
     } else if sorted || col.is_power() || matches!(col, Column::Cpu | Column::Gpu) {
         accent
     } else {
-        blend(INK, accent, 0.30)
+        blend(pal.text, accent, 0.30)
     };
     if sorted && matches!(col, Column::Cpu | Column::Gpu) && value > 0.0 {
         let area = r.shrink2(vec2(3.0, 4.0));
@@ -590,7 +599,7 @@ fn value_cell(p: &Painter, r: Rect, row: &Row, col: Column, small: bool, sorted:
         fill(
             p,
             area.with_max_x(area.left() + fill_width),
-            blend(PANEL, accent, 0.27),
+            blend(pal.panel, accent, 0.27),
         );
     }
     let text = cell_text(row, col);

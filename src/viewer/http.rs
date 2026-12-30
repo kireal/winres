@@ -4,7 +4,8 @@ use super::{
     feed::{Feed, Reply},
     *,
 };
-use std::{io::Write, net::TcpStream};
+use crate::ui::{Skin, theme::pack};
+use std::{io::Write, net::TcpStream, sync::OnceLock};
 
 // Two simultaneous page loads, including fonts and art, must have room
 // alongside live requests waiting for the next frame. Keep both limits finite.
@@ -22,6 +23,27 @@ const SCRIPTS: &str = concat!(
     "\n",
     include_str!("viewer.js")
 );
+
+// The script and image routes share the same immutable preset manifests.
+// Local previews are only sent with authenticated dashboard snapshots.
+fn presets() -> &'static [serde_json::Value] {
+    static PRESETS: OnceLock<[serde_json::Value; Skin::ALL.len()]> = OnceLock::new();
+    PRESETS.get_or_init(|| {
+        Skin::ALL.map(|skin| {
+            serde_json::from_slice(pack::preset(skin).file("theme.json").unwrap())
+                .expect("validated preset")
+        })
+    })
+}
+
+pub(super) fn scripts() -> &'static str {
+    static JS: OnceLock<String> = OnceLock::new();
+    JS.get_or_init(|| {
+        let json = serde_json::to_string(presets()).expect("public themes");
+        format!("const WinResPresets={json};\n{SCRIPTS}")
+    })
+}
+
 const TIMEOUT: Duration = Duration::from_secs(2);
 const HEADERS: &str = "Connection: close\r\nCache-Control: private, no-store\r\n\
 X-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\n\
@@ -29,6 +51,26 @@ Referrer-Policy: no-referrer\r\nCross-Origin-Resource-Policy: same-origin\r\n\
 Cross-Origin-Opener-Policy: same-origin\r\n\
 Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; \
 img-src 'self' blob:; font-src 'self'; manifest-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'\r\n";
+
+// Only serve the two image slots used by Explore. A conflicting filename
+// across presets must never silently select another theme's artwork.
+fn artwork(path: &str) -> Option<&'static [u8]> {
+    if path == "/icon.png" {
+        return Some(crate::APP_ICON);
+    }
+    let name = path.strip_prefix('/')?;
+    let mut matches = Skin::ALL
+        .into_iter()
+        .zip(presets())
+        .filter(|(_, manifest)| {
+            manifest["header"] == name || manifest["guide"]["portrait"] == name
+        });
+    let (skin, _) = matches.next()?;
+    if matches.next().is_some() {
+        return None;
+    }
+    pack::preset(skin).file(name)
+}
 
 pub(super) struct Http {
     pub ctx: Context,
@@ -122,26 +164,11 @@ impl Http {
                 include_bytes!("index.html"),
             ),
             Some("/viewer.css") => ("200 OK", "text/css", STYLES.as_bytes()),
-            Some("/viewer.js") => ("200 OK", "text/javascript", SCRIPTS.as_bytes()),
+            Some("/viewer.js") => ("200 OK", "text/javascript", scripts().as_bytes()),
             Some("/app.webmanifest") => (
                 "200 OK",
                 "application/manifest+json",
                 include_bytes!("app.webmanifest"),
-            ),
-            Some("/icon.png") => (
-                "200 OK",
-                "image/png",
-                include_bytes!(concat!(env!("OUT_DIR"), "/icon.png")),
-            ),
-            Some("/skyline.png") => (
-                "200 OK",
-                "image/png",
-                include_bytes!(concat!(env!("OUT_DIR"), "/skyline.png")),
-            ),
-            Some("/byte.png") => (
-                "200 OK",
-                "image/png",
-                include_bytes!(concat!(env!("OUT_DIR"), "/byte.png")),
             ),
             Some("/pixel.ttf") => (
                 "200 OK",
@@ -168,9 +195,10 @@ impl Http {
                         extra = format!("X-WinRes-After-Ms: {ms}\r\n");
                         payload = Some((permission, data));
                         let data = &payload.as_ref().unwrap().1;
+                        let data = data.for_client(theme_revision(raw));
                         let mut bytes = data.raw.as_slice();
                         if route == "/inspect" {
-                            extra.push_str("Vary: Accept-Encoding\r\n");
+                            extra.push_str("Vary: Accept-Encoding, X-WinRes-Theme\r\n");
                             if accepts_gzip(raw)
                                 && let Some(compressed) = data.gzip()
                             {
@@ -184,7 +212,10 @@ impl Http {
                     Reply::Waiting => empty("503 Service Unavailable"),
                 }
             }
-            Some(_) => empty("404 Not Found"),
+            Some(path) => match artwork(path) {
+                Some(png) => ("200 OK", "image/png", png),
+                None => empty("404 Not Found"),
+            },
             None => empty("403 Forbidden"),
         };
         let end = Instant::now() + TIMEOUT;
@@ -292,6 +323,14 @@ fn unique<'a>(prior: Option<&str>, value: &'a str) -> Option<&'a str> {
 fn left(end: Instant) -> io::Result<Duration> {
     end.checked_duration_since(Instant::now())
         .ok_or(io::ErrorKind::TimedOut.into())
+}
+
+fn theme_revision(request: &str) -> Option<&str> {
+    request.lines().skip(1).find_map(|line| {
+        let (key, value) = line.split_once(':')?;
+        key.eq_ignore_ascii_case("x-winres-theme")
+            .then(|| value.trim())
+    })
 }
 
 // Browsers normally offer bare tokens. Fall back to identity for

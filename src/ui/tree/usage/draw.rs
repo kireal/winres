@@ -44,7 +44,8 @@ fn numbers(
     total: Option<Cost>,
     card: bool,
 ) {
-    for (i, cpu, color) in [(2, true, MINT), (3, false, BLUE)] {
+    let pal = palette(p.ctx());
+    for (i, cpu, color) in [(2, true, pal.accent), (3, false, pal.memory)] {
         let area = cols[i];
         let value = measure(cost, partial, cpu);
         fit(
@@ -68,7 +69,7 @@ fn numbers(
                 } else {
                     rect(area.left() + 5., y - 3., width - 10., 6.)
                 };
-                p.rect_filled(track, 2., EDGE);
+                p.rect_filled(track, 2., pal.edge);
                 let fraction = share(cpu, cost, total);
                 if fraction > 0. {
                     p.rect_filled(
@@ -84,6 +85,7 @@ fn numbers(
 
 impl View {
     pub fn show(&mut self, ui: &mut Ui, area: Rect, card: bool, machines: &[Machine], reset: bool) {
+        let pal = palette(ui.ctx());
         let p = ui.painter().clone();
         let multiple = machines.len() > 1;
         let mut selected = self
@@ -139,7 +141,7 @@ impl View {
         let detail = selected.is_some();
         let back = detail || self.all;
         if !card {
-            fill(&p, header, INSET);
+            fill(&p, header, pal.inset);
         }
         // Keep the sort buttons usable in a breakdown. Back gets its own
         // target in the spare part of the name column.
@@ -154,14 +156,14 @@ impl View {
                     .with_min_x(first.right() + 8.)
                     .with_max_x(button.left() - 8.);
                 let name = selected.map_or("All groups", |i| self.rows[i].title.as_str());
-                fit(&p, caption, name, sans(13.), BRIGHT, false);
+                fit(&p, caption, name, sans(13.), pal.bright, false);
             }
             if swarm::pill(
                 ui,
                 button,
                 "Back",
                 Glyph::ArrowLeft,
-                MINT,
+                pal.accent,
                 "Return to usage  [Esc]",
             ) {
                 self.back();
@@ -174,7 +176,7 @@ impl View {
                 cols[1],
                 "Runs on",
                 sans(if card { 11.5 } else { 13. }),
-                MUTED,
+                pal.muted,
                 false,
             );
         }
@@ -202,11 +204,11 @@ impl View {
             let res = click(ui, cell, ("usage-order", i));
             let active = self.sort == order;
             let color = if active {
-                MINT
+                pal.accent
             } else if res.hovered() {
-                BRIGHT
+                pal.bright
             } else {
-                MUTED
+                pal.muted
             };
             if active {
                 let x = if i == 0 {
@@ -254,7 +256,7 @@ impl View {
                     "No matching groups"
                 },
                 sans(14.),
-                MUTED,
+                pal.muted,
             );
             return;
         }
@@ -264,7 +266,7 @@ impl View {
         if body.height() >= 184. {
             let footer = inner.with_min_y(body.bottom() - if card { 24. } else { 29. });
             body.set_bottom(footer.top());
-            hline(&p, footer.left(), footer.top(), footer.width(), EDGE);
+            hline(&p, footer.left(), footer.top(), footer.width(), pal.edge);
             let cells = columns(footer, card, multiple);
             let participants = machines
                 .iter()
@@ -301,7 +303,7 @@ impl View {
                 cells[0],
                 label,
                 sans(if card { 11.5 } else { 13. }),
-                if partial { GOLD } else { MUTED },
+                if partial { pal.warning } else { pal.muted },
                 false,
             );
             numbers(&p, &cells, total, partial, None, card);
@@ -423,16 +425,24 @@ impl View {
                         .is_some_and(|(id, a)| id == source && a == line.label);
                     let res = click(ui, r, ("breakdown", source, line.label));
                     if active || res.hovered() {
-                        fill(&p, r, blend(PANEL, CYAN, if active { 0.14 } else { 0.08 }));
+                        fill(
+                            &p,
+                            r,
+                            blend(pal.panel, pal.network, if active { 0.14 } else { 0.08 }),
+                        );
                     }
                     if active {
-                        fill(&p, rect(r.left(), r.top() + 2., 3., r.height() - 4.), CYAN);
+                        fill(
+                            &p,
+                            rect(r.left(), r.top() + 2., 3., r.height() - 4.),
+                            pal.network,
+                        );
                     }
                     Glyph::Time.paint(
                         &p,
                         pos2(name.left() + 7., y),
                         14.,
-                        if active { CYAN } else { MUTED },
+                        if active { pal.network } else { pal.muted },
                     );
                     name.set_left(name.left() + 21.);
                     if res.clicked() {
@@ -443,9 +453,9 @@ impl View {
                 } else {
                     let res = click(ui, r, ("usage", line.owner));
                     if res.hovered() {
-                        fill(&p, r, blend(PANEL, CYAN, 0.095));
+                        fill(&p, r, blend(pal.panel, pal.network, 0.095));
                     }
-                    Glyph::ArrowRight.paint(&p, pos2(name.left() + 6., y), 11., CYAN);
+                    Glyph::ArrowRight.paint(&p, pos2(name.left() + 6., y), 11., pal.network);
                     name.set_left(name.left() + 19.);
                     if res.clicked() {
                         if let Some(key) = line.owner {
@@ -469,7 +479,7 @@ impl View {
                     },
                     line.label,
                     sans(if card { 13. } else { 14.5 }),
-                    if tail { MUTED } else { BRIGHT },
+                    if tail { pal.muted } else { pal.bright },
                     false,
                 );
                 if stacked {
@@ -478,7 +488,7 @@ impl View {
                         name.translate(vec2(0., 7.)),
                         line.location,
                         sans(11.),
-                        VIOLET,
+                        pal.secondary,
                         false,
                     );
                 } else if cells[1].width() > 0. {
@@ -487,7 +497,7 @@ impl View {
                         cells[1],
                         line.location,
                         sans(if card { 11.5 } else { 13. }),
-                        VIOLET,
+                        pal.secondary,
                         false,
                     );
                 }
@@ -511,7 +521,7 @@ impl View {
                     "{}  {}\n{info}  ·  {count} {noun}",
                     line.label, line.location
                 ));
-                hline(&p, r.left(), r.bottom() - 1., r.width(), LINE);
+                hline(&p, r.left(), r.bottom() - 1., r.width(), pal.line);
             }
         });
     }

@@ -65,20 +65,21 @@ pub(super) fn pill(
     color: Color32,
     hint: &str,
 ) -> bool {
+    let pal = palette(ui.ctx());
     let res = click(ui, r, ("swarm-action", label));
     let hot = res.has_focus() || res.hovered();
     let p = ui.painter();
     field(
         p,
         r,
-        if hot { color } else { EDGE },
+        if hot { color } else { pal.edge },
         if hot {
-            blend(PANEL, color, 0.15)
+            blend(pal.panel, color, 0.15)
         } else {
-            RAISED
+            pal.raised
         },
     );
-    let fg = if hot { BRIGHT } else { INK };
+    let fg = if hot { pal.bright } else { pal.text };
     if r.width() < 80. {
         center(p, r.center().x, r.center().y, label, sans(13.), fg);
     } else {
@@ -203,29 +204,29 @@ impl Peer {
             None
         }
     }
-    fn state(&self, now: Instant, paused: bool) -> (&'static str, Color32) {
+    fn state(&self, now: Instant, paused: bool) -> (&'static str, Tone) {
         if self.held {
-            return ("Disconnected", MUTED);
+            return ("Disconnected", Tone::Neutral);
         }
         if paused && !matches!(self.status, Status::Trouble(..)) {
-            return ("Paused", GOLD);
+            return ("Paused", Tone::Warning);
         }
         match self.status {
-            Status::Connecting => ("Connecting", MUTED),
-            Status::Measuring => ("Sampling", CYAN),
+            Status::Connecting => ("Connecting", Tone::Neutral),
+            Status::Measuring => ("Sampling", Tone::Info),
             Status::Live(at, _) if now.saturating_duration_since(at) >= self.stale_after => {
-                ("Delayed", GOLD)
+                ("Delayed", Tone::Warning)
             }
-            Status::Live(..) => ("Live", MINT),
+            Status::Live(..) => ("Live", Tone::Live),
             Status::Trouble(e, _) => (
                 e.title(),
                 if matches!(
                     e,
                     Failure::ChangedKey | Failure::CheckKey | Failure::Agent | Failure::Login
                 ) {
-                    CORAL
+                    Tone::Error
                 } else {
-                    GOLD
+                    Tone::Warning
                 },
             ),
         }

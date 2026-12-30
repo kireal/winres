@@ -6,14 +6,14 @@ impl Metric {
         matches!(self, Self::App | Self::AppCpu | Self::AppMemory)
     }
 
-    fn color(self) -> Color32 {
+    fn color(self, pal: &Palette) -> Color32 {
         match self {
-            Self::Cpu => MINT,
-            Self::Ram => BLUE,
-            Self::Disk => CORAL,
-            Self::Network => CYAN,
-            Self::Fit(_) => GOLD,
-            Self::App | Self::AppCpu | Self::AppMemory => VIOLET,
+            Self::Cpu => pal.accent,
+            Self::Ram => pal.memory,
+            Self::Disk => pal.danger,
+            Self::Network => pal.network,
+            Self::Fit(_) => pal.warning,
+            Self::App | Self::AppCpu | Self::AppMemory => pal.secondary,
         }
     }
 
@@ -100,6 +100,7 @@ fn bin_at(track: Rect, x: f32, count: usize) -> usize {
 
 impl Replay {
     pub(super) fn tracks(&mut self, ui: &mut Ui, area: Rect, data: &Report) {
+        let pal = palette(ui.ctx());
         let hosts = &data.hosts;
         let n = hosts[0].points.len();
         let right_edge = area.right() - 16.;
@@ -108,13 +109,13 @@ impl Replay {
             .with_max_x(right_edge - 237.);
         let y = area.top() + 13.;
         let p = ui.painter();
-        let shade = self.metric.color();
-        fill(p, area.with_max_y(y + 13.), RAISED);
+        let shade = self.metric.color(&pal);
+        fill(p, area.with_max_y(y + 13.), pal.raised);
         let header = match self.metric {
             Metric::AppCpu | Metric::AppMemory => "Host / listed",
             _ => "Host / coverage",
         };
-        left(p, area.left() + 12., y, header, sans(12.5), INK);
+        left(p, area.left() + 12., y, header, sans(12.5), pal.text);
         for (f, align) in [
             (0., Align2::LEFT_CENTER),
             (0.5, Align2::CENTER_CENTER),
@@ -126,17 +127,24 @@ impl Replay {
                 align,
                 stamp(at, data.minutes > 1440),
                 mono(12.),
-                MUTED,
+                pal.muted,
             );
         }
-        right(p, right_edge - 119., y, "At cursor", sans(12.5), GOLD);
+        right(
+            p,
+            right_edge - 119.,
+            y,
+            "At cursor",
+            sans(12.5),
+            pal.warning,
+        );
         right(
             p,
             right_edge,
             y,
             self.metric.period_label(),
             sans(12.5),
-            INK,
+            pal.text,
         );
 
         let body = area.with_min_y(y + 14.);
@@ -205,7 +213,7 @@ impl Replay {
                     fill(
                         p,
                         rect(x, y - height * 0.5, body.width() - 7., height),
-                        blend(PANEL, shade, 0.063),
+                        blend(pal.panel, shade, 0.063),
                     );
                     fill(p, rect(x, y - height * 0.5 + 2., 3., height - 4.), shade);
                 }
@@ -214,10 +222,10 @@ impl Replay {
                     p,
                     pos2(x + 21., y),
                     19.,
-                    if i == self.host { shade } else { MUTED },
+                    if i == self.host { shade } else { pal.muted },
                 );
                 let label = rect(x + 39., y - 19., edge - x - 46., 20.);
-                fit(p, label, &host.name, sans(14.), BRIGHT, false);
+                fit(p, label, &host.name, sans(14.), pal.bright, false);
                 let coverage = self.metric.coverage(&host.summary, data.minutes, self.app);
                 let info = format!("#{}  ·  {:.0}%", host.id, coverage);
                 fit(
@@ -225,13 +233,17 @@ impl Replay {
                     label.translate(vec2(0., 18.)),
                     &info,
                     mono(11.5),
-                    if coverage < 80. { GOLD } else { MUTED },
+                    if coverage < 80. {
+                        pal.warning
+                    } else {
+                        pal.muted
+                    },
                     false,
                 );
                 let now = &host.points[self.bin];
                 for (end, usage, ink) in [
                     (right_edge - 119., now, shade),
-                    (right_edge, &host.summary, INK),
+                    (right_edge, &host.summary, pal.text),
                 ] {
                     fit(
                         p,
@@ -242,12 +254,12 @@ impl Replay {
                         true,
                     );
                 }
-                hline(p, x, y + height * 0.5 - 1., body.width() - 8., LINE);
+                hline(p, x, y + height * 0.5 - 1., body.width() - 8., pal.line);
                 self.bars(p, track, host, ceiling, data.step_minutes);
                 let cursor = track.left() + (self.bin as f32 + 0.5) * track.width() / n as f32;
-                vline(p, cursor, y - height / 2., height, GOLD);
+                vline(p, cursor, y - height / 2., height, pal.warning);
                 if i == self.host {
-                    fill(p, rect(cursor - 3., track.top() - 4., 7., 4.), GOLD);
+                    fill(p, rect(cursor - 3., track.top() - 4., 7., 4.), pal.warning);
                 }
             }
         });
@@ -255,14 +267,15 @@ impl Replay {
     }
 
     fn bars(&self, p: &Painter, track: Rect, h: &Host, max: f64, minutes: usize) {
+        let pal = palette(p.ctx());
         let count = h.points.len();
         let pitch = track.width() / count as f32;
         let gap = if pitch >= 3. { 1. } else { 0. };
-        let color = self.metric.color();
+        let color = self.metric.color(&pal);
         let mut mesh = Mesh::default();
         let edge = |i: usize| (track.left() + i as f32 * pitch).round();
-        fill(p, track, INSET);
-        hline(p, track.left(), track.center().y, track.width(), LINE);
+        fill(p, track, pal.inset);
+        hline(p, track.left(), track.center().y, track.width(), pal.line);
         for (i, u) in h.points.iter().enumerate() {
             let x = edge(i);
             let width = edge(i + 1) - x - gap;
@@ -274,12 +287,12 @@ impl Replay {
                     .round()
                     .clamp(2., track.height());
                 let tint = if self.metric.coverage(u, minutes, self.app) < 99. {
-                    blend(PANEL, color, 0.46)
+                    blend(pal.panel, color, 0.46)
                 } else {
                     color
                 };
                 let bar = rect(x, track.bottom() - height, width, height);
-                mesh.add_colored_rect(bar, blend(PANEL, tint, 0.72));
+                mesh.add_colored_rect(bar, blend(pal.panel, tint, 0.72));
                 mesh.add_colored_rect(bar.with_max_y(bar.top() + 2.), tint);
             } else {
                 // A repeating hatch makes missing minutes distinct from a
@@ -287,7 +300,7 @@ impl Replay {
                 let mut dx = 0.;
                 while dx < width {
                     let top = track.center().y + ((x + dx) % 8. - 4.);
-                    mesh.add_colored_rect(rect(x + dx, top, 1., 5.), EDGE);
+                    mesh.add_colored_rect(rect(x + dx, top, 1., 5.), pal.edge);
                     dx += 1.;
                 }
             }

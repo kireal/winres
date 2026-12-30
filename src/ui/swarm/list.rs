@@ -19,36 +19,36 @@ impl Column {
         Self::Disk,
         Self::Network,
     ];
-    fn info(self) -> (&'static str, Glyph, Color32, &'static str) {
+    fn info(self, pal: &Palette) -> (&'static str, Glyph, Color32, &'static str) {
         match self {
             Self::Name => (
                 "Machine",
                 Glyph::Computer,
-                VIOLET,
+                pal.secondary,
                 "Sort by name. This PC always stays first.",
             ),
             Self::Cpu => (
                 "CPU",
                 Glyph::Cpu,
-                MINT,
+                pal.accent,
                 "Total CPU use. The sparkline covers the last minute.",
             ),
             Self::Memory => (
                 "Memory",
                 Glyph::Ram,
-                BLUE,
+                pal.memory,
                 "Used and physical memory. Sort by percentage used.",
             ),
             Self::Disk => (
                 "Disk I/O",
                 Glyph::Drive,
-                CORAL,
+                pal.danger,
                 "Read and write rates. Sort by combined disk activity.",
             ),
             Self::Network => (
                 "Network",
                 Glyph::Network,
-                CYAN,
+                pal.network,
                 "Receive and send rates. Sort by combined traffic.",
             ),
         }
@@ -85,6 +85,7 @@ fn layout(area: Rect) -> [Rect; 6] {
 }
 
 fn cpu_plot(p: &Painter, r: Rect, h: &History) {
+    let pal = palette(p.ctx());
     if r.width() < 18. {
         return;
     }
@@ -92,7 +93,7 @@ fn cpu_plot(p: &Painter, r: Rect, h: &History) {
     let p = p.with_clip_rect(r.intersect(p.clip_rect()));
     let mut prev = None;
     let mut last = None;
-    hline(&p, r.left(), r.bottom() - 1., r.width(), LINE);
+    hline(&p, r.left(), r.bottom() - 1., r.width(), pal.line);
     for (age, cpu) in &trace.points {
         let Some(pct) = cpu else {
             prev = None;
@@ -105,21 +106,22 @@ fn cpu_plot(p: &Painter, r: Rect, h: &History) {
         if let Some((a, t)) = prev
             && t - age <= crate::history::MAX_INTERVAL
         {
-            p.line_segment([a, pos], Stroke::new(1.45, MINT));
+            p.line_segment([a, pos], Stroke::new(1.45, pal.accent));
         }
         prev = Some((pos, *age));
         last = Some(pos);
     }
     if let Some(pos) = last {
-        fill(&p, Rect::from_center_size(pos, vec2(3., 3.)), MINT);
+        fill(&p, Rect::from_center_size(pos, vec2(3., 3.)), pal.accent);
     }
 }
 
 fn io_pair(p: &Painter, cell: Rect, values: Option<[u64; 2]>, network: bool) {
+    let pal = palette(p.ctx());
     let labels = if network {
-        [("↓", CYAN), ("↑", PINK)]
+        [("↓", pal.network), ("↑", pal.upload)]
     } else {
-        [("R", CORAL), ("W", GOLD)]
+        [("R", pal.danger), ("W", pal.warning)]
     };
     for (i, (name, color)) in labels.into_iter().enumerate() {
         let y = cell.center().y + if i == 0 { -10. } else { 10. };
@@ -132,13 +134,18 @@ fn io_pair(p: &Painter, cell: Rect, values: Option<[u64; 2]>, network: bool) {
             rect(cell.left() + 19., y - 10., cell.width() - 24., 20.),
             &text,
             mono(12.5),
-            if values.is_some() { INK } else { MUTED },
+            if values.is_some() {
+                pal.text
+            } else {
+                pal.muted
+            },
             false,
         );
     }
 }
 
 fn counters(p: &Painter, cells: &[Rect; 6], data: Reading, history: &History) {
+    let pal = palette(p.ctx());
     let y = cells[1].center().y;
     let cpu = cells[1];
     let cap = left(
@@ -147,7 +154,11 @@ fn counters(p: &Painter, cells: &[Rect; 6], data: Reading, history: &History) {
         y,
         fmt::percent(data.cpu),
         mono(14.),
-        if data.cpu.is_some() { MINT } else { MUTED },
+        if data.cpu.is_some() {
+            pal.accent
+        } else {
+            pal.muted
+        },
     );
     if data.cpu.is_some() {
         cpu_plot(
@@ -171,12 +182,12 @@ fn counters(p: &Painter, cells: &[Rect; 6], data: Reading, history: &History) {
             rect(ram.left(), y - 20., ram.width() - 7., 20.),
             &fmt::pair(used, total),
             mono(sz),
-            INK,
+            pal.text,
             false,
         );
-        segmented(p, bar, pct, BLUE, 6.);
+        segmented(p, bar, pct, pal.memory, 6.);
     } else {
-        left(p, ram.left(), y, fmt::DASH, mono(13.), MUTED);
+        left(p, ram.left(), y, fmt::DASH, mono(13.), pal.muted);
     }
     io_pair(p, cells[3], data.disk, false);
     io_pair(p, cells[4], data.network, true);
@@ -267,12 +278,12 @@ impl View {
     }
 
     fn toolbar(&mut self, ui: &mut Ui, r: Rect, expanded: &mut bool) -> Action {
+        let pal = palette(ui.ctx());
         self.check_fleets(ui);
         let y = r.center().y;
         let count = self.peers.len() + 1;
-        let unit = if count == 1 { "host" } else { "hosts" };
         let (switch, tabs_end) =
-            super::super::tabs::show(ui, r, Pane::Swarm, &count.to_string(), unit);
+            super::super::tabs::show(ui, r, Pane::Swarm, &count.to_string(), fmt::hosts(count));
         let mut action = if switch != Pane::Swarm {
             Action::Pane(switch)
         } else {
@@ -299,7 +310,7 @@ impl View {
             add,
             "Add Host",
             Glyph::Plus,
-            VIOLET,
+            pal.secondary,
             "Add a Mac, Linux host or Windows PC via WSL",
         ) {
             self.edit(None);
@@ -311,7 +322,7 @@ impl View {
             report,
             "Report",
             Glyph::Time,
-            MINT,
+            pal.accent,
             "Replay saved activity and compare hosts  [Ctrl+R]",
         ) {
             action = Action::Report;
@@ -322,7 +333,7 @@ impl View {
             agents,
             "Agents",
             Glyph::Group,
-            CYAN,
+            pal.network,
             "View self-reported jobs and active reservations",
         ) {
             action = Action::Agents;
@@ -335,7 +346,7 @@ impl View {
                 next,
                 "Fleets",
                 Glyph::Swarm,
-                GOLD,
+                pal.warning,
                 "Monitor separate fleets reported by agents on this PC",
             ) {
                 action = Action::Fleets;
@@ -347,7 +358,7 @@ impl View {
             trees,
             "Trees",
             Glyph::Tree,
-            MINT,
+            pal.accent,
             "View live process trees on this PC and connected hosts",
         ) {
             action = Action::Trees;
@@ -372,10 +383,11 @@ impl View {
     }
 
     fn header(&mut self, ui: &Ui, r: Rect) {
+        let pal = palette(ui.ctx());
         let p = ui.painter();
-        fill(p, r, RAISED);
+        fill(p, r, pal.raised);
         for (col, cell) in Column::ALL.into_iter().zip(layout(r)) {
-            let (label, icon, color, hint) = col.info();
+            let (label, icon, color, hint) = col.info(&pal);
             let response = click(ui, cell, ("swarm-column", col));
             let selected = col == self.column;
             let y = r.center().y;
@@ -387,9 +399,9 @@ impl View {
                 label,
                 sans(13.),
                 if selected || response.hovered() {
-                    BRIGHT
+                    pal.bright
                 } else {
-                    INK
+                    pal.text
                 },
             );
             if selected {
@@ -398,8 +410,14 @@ impl View {
                 } else {
                     Glyph::Up
                 };
-                glyph.paint(p, pos2(text.right() + 14., y), 10., VIOLET);
-                hline(p, cell.left(), r.bottom() - 1., cell.width() - 8., VIOLET);
+                glyph.paint(p, pos2(text.right() + 14., y), 10., pal.secondary);
+                hline(
+                    p,
+                    cell.left(),
+                    r.bottom() - 1.,
+                    cell.width() - 8.,
+                    pal.secondary,
+                );
             }
             if response.on_hover_text(hint).clicked() {
                 self.sort_by(col);
@@ -412,9 +430,10 @@ impl View {
         ui: &Ui,
         row: Rect,
         idx: usize,
-        local: (&'static str, Color32),
+        local: (&'static str, Tone),
         history: &History,
     ) -> Action {
+        let pal = palette(ui.ctx());
         let p = ui.painter();
         let cells = layout(row);
         let y = row.center().y;
@@ -427,13 +446,13 @@ impl View {
             ("swarm-peer", idx),
         );
         let hot = response.hovered() || response.has_focus() || self.selected == Some(idx);
-        let tint = if idx == 0 { MINT } else { VIOLET };
+        let tint = if idx == 0 { pal.accent } else { pal.secondary };
         let base = if idx == 0 {
-            rgb(0x122434)
+            pal.selected
         } else if idx % 2 == 1 {
-            PANEL
+            pal.panel
         } else {
-            rgb(0x131f33)
+            pal.stripe
         };
         fill(p, row, if hot { blend(base, tint, 0.095) } else { base });
         if hot || idx == 0 {
@@ -443,13 +462,15 @@ impl View {
                 tint,
             );
         }
-        hline(p, row.left(), row.bottom() - 1., row.width(), LINE);
+        hline(p, row.left(), row.bottom() - 1., row.width(), pal.line);
         Glyph::Computer.paint(p, pos2(host.left() + 11., y), 22., tint);
-        let name = rect(host.left() + 35., y - 21., host.width() - 38., 22.);
-        fit(p, name, primary, sans(14.5), BRIGHT, false);
-        let description = name.translate(vec2(0., 20.));
+        let offset = if row.height() < 42. { 9. } else { 10. };
+        let name = rect(host.left() + 35., y - offset - 11., host.width() - 38., 22.);
+        fit(p, name, primary, sans(14.5), pal.bright, false);
+        let description = name.translate(vec2(0., offset * 2.));
         let now = Instant::now();
         let (label, color) = peer.map_or(local, |p| p.state(now, self.paused));
+        let color = color.color(&pal);
         fill(
             p,
             rect(description.left(), description.center().y - 3., 6., 6.),
@@ -477,7 +498,11 @@ impl View {
             description.with_min_x(description.left() + 12.),
             &detail,
             sans(12.),
-            if color == MINT { MUTED } else { color },
+            if color == pal.accent {
+                pal.muted
+            } else {
+                color
+            },
             false,
         );
         let mut retry = false;
@@ -486,7 +511,14 @@ impl View {
                 counters(p, &cells, data, &peer.history);
             } else {
                 let info = Rect::from_min_max(cells[1].min, cells[5].left_bottom());
-                fit(p, info, &peer.hint(self.paused), sans(13.), MUTED, false);
+                fit(
+                    p,
+                    info,
+                    &peer.hint(self.paused),
+                    sans(13.),
+                    pal.muted,
+                    false,
+                );
             }
             let address = if self.sharing {
                 peer.watch.host.name()
@@ -510,7 +542,11 @@ impl View {
                 p,
                 edit.center(),
                 15.,
-                if res.hovered() { VIOLET } else { MUTED },
+                if res.hovered() {
+                    pal.secondary
+                } else {
+                    pal.muted
+                },
             );
             if res.on_hover_text("Edit or remove this host").clicked() {
                 self.edit(Some(idx - 1));
@@ -522,10 +558,14 @@ impl View {
                 field(
                     p,
                     connect,
-                    if res.hovered() { VIOLET } else { EDGE },
-                    RAISED,
+                    if res.hovered() {
+                        pal.secondary
+                    } else {
+                        pal.edge
+                    },
+                    pal.raised,
                 );
-                Glyph::Play.paint(p, connect.center(), 14., MINT);
+                Glyph::Play.paint(p, connect.center(), 14., pal.accent);
                 retry = res.on_hover_text("Connect over SSH now").clicked();
             }
         } else {
@@ -550,10 +590,11 @@ impl View {
         ui: &mut Ui,
         r: Rect,
         expanded: &mut bool,
-        local: (&'static str, Color32),
+        local: (&'static str, Tone),
         history: &History,
     ) -> Action {
-        panel(ui.painter(), r, EDGE, PANEL);
+        let pal = palette(ui.ctx());
+        panel(ui.painter(), r, pal.edge, pal.panel);
         let inner = r.shrink(2.);
         let compact = inner.height() < 245.;
         let bar = inner.with_max_y(inner.top() + if compact { 42. } else { 52. });
@@ -575,8 +616,12 @@ impl View {
         let body = inner.with_min_y(header.bottom());
         // Keep the reference row in place as the remote list scrolls.
         // Even a snapped window can show This PC and two other machines.
-        let visible_rows = if body.height() < 192. { 3. } else { 4. };
-        let row_h = (body.height() / visible_rows).clamp(42., 78.).floor();
+        let visible_rows = if body.height() < 192. {
+            3.
+        } else {
+            (body.height() / 78.).ceil().max(4.)
+        };
+        let row_h = (body.height() / visible_rows).max(38.);
         let pinned = body.with_max_y(body.top() + row_h);
         let a = self.one_row(ui, pinned, 0, local, history);
         if !matches!(a, Action::None) {
@@ -633,7 +678,7 @@ impl View {
                     };
                     let x = empty.center().x;
                     if height >= 102. && self.error.is_none() {
-                        Glyph::Swarm.paint(p, pos2(x, y - 31.), 27., VIOLET);
+                        Glyph::Swarm.paint(p, pos2(x, y - 31.), 27., pal.secondary);
                         center(
                             p,
                             x,
@@ -644,9 +689,9 @@ impl View {
                                 "Check the filter"
                             },
                             sans(15.5),
-                            BRIGHT,
+                            pal.bright,
                         );
-                        center(p, x, y + 25., msg, sans(13.5), MUTED);
+                        center(p, x, y + 25., msg, sans(13.5), pal.muted);
                     } else {
                         center(
                             p,
@@ -654,7 +699,11 @@ impl View {
                             y,
                             msg,
                             sans(13.),
-                            if self.error.is_some() { CORAL } else { MUTED },
+                            if self.error.is_some() {
+                                pal.danger
+                            } else {
+                                pal.muted
+                            },
                         );
                     }
                 }

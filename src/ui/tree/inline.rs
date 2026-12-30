@@ -8,6 +8,7 @@ use super::toolbar::{Tool, menu_item, more, more_button};
 impl View {
     // Keep every target stationary, including when no tree sampler is active.
     fn header(self, ui: &Ui, r: Rect) -> (Self, bool) {
+        let pal = palette(ui.ctx());
         let p = ui.painter();
         let y = r.top() + 14.;
         let (title, icon, hint) = match self {
@@ -22,20 +23,20 @@ impl View {
         let more = rect(expand.left() - menu_w - 3., y - 13., menu_w, 26.);
         let width = if compact { 48. } else { 61. };
         let tabs = rect(more.left() - 2. * width - 5., y - 14., 2. * width, 28.);
-        icon.paint(p, pos2(r.left() + 10., y), 20., VIOLET);
+        icon.paint(p, pos2(r.left() + 10., y), 20., pal.secondary);
         left(
             p,
             r.left() + 28.,
             y,
             title,
-            pixel(if compact { 20. } else { 22. }),
-            BRIGHT,
+            pal.display(if compact { 20. } else { 22. }),
+            pal.bright,
         );
         let mut next = self.tabs(ui, tabs, &VIEWS[2..], false);
         let tint = if matches!(self, Self::Tree | Self::List) {
-            VIOLET
+            pal.secondary
         } else {
-            MUTED
+            pal.muted
         };
         more_button(ui, more, tint).show(|ui| {
             ui.spacing_mut().item_spacing.y = 2.;
@@ -51,9 +52,14 @@ impl View {
         let res = click(ui, expand, "open-full-tree");
         let hot = res.hovered() || res.has_focus();
         if hot {
-            field(p, expand, EDGE, RAISED);
+            field(p, expand, pal.edge, pal.raised);
         }
-        Glyph::Expand.paint(p, expand.center(), 15., if hot { BRIGHT } else { MUTED });
+        Glyph::Expand.paint(
+            p,
+            expand.center(),
+            15.,
+            if hot { pal.bright } else { pal.muted },
+        );
         (next, res.on_hover_text(hint).clicked())
     }
 }
@@ -79,7 +85,8 @@ impl App {
     }
 
     pub(in crate::ui) fn processes(&mut self, ui: &mut Ui, area: Rect) {
-        panel(ui.painter(), area, EDGE, PANEL);
+        let pal = palette(ui.ctx());
+        panel(ui.painter(), area, pal.edge, pal.panel);
         let inner = area.shrink(2.);
         let h = if inner.height() < 245. { 42. } else { 52. };
         let bar = inner.with_max_y(inner.top() + h);
@@ -160,10 +167,11 @@ impl App {
     }
 
     pub(in crate::ui) fn swarm_processes(&mut self, ui: &mut Ui, area: Rect) {
+        let pal = palette(ui.ctx());
         let p = ui.painter().clone();
         let r = area.shrink2(vec2(14., 9.));
         let y = r.top() + 14.;
-        panel(&p, area, EDGE, PANEL);
+        panel(&p, area, pal.edge, pal.panel);
         let mode = View::current(self.card_tree.as_ref());
         let (next, expand) = mode.header(ui, r);
         if mode != next {
@@ -236,7 +244,7 @@ impl App {
                 }
                 x += w + 2.;
             }
-            let cpu = right(&p, r.right() - 14., y, "Swarm CPU", sans(12.), MINT);
+            let cpu = right(&p, r.right() - 14., y, "Swarm CPU", sans(12.), pal.accent);
             ui.interact(cpu, ui.scope_id().with("branch-share"), Sense::hover())
             .on_hover_text("Each branch includes all its children as a share of total Swarm CPU capacity. ~ indicates partial coverage.");
         }

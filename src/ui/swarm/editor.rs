@@ -29,21 +29,22 @@ impl Form {
 }
 
 fn input(ui: &mut Ui, area: Rect, id: Id, value: &mut String, hint: &str, focus: bool) -> Response {
+    let pal = palette(ui.ctx());
     let active = ui.memory(|m| m.has_focus(id)) || focus;
     field(
         ui.painter(),
         area,
-        if active { VIOLET } else { EDGE },
-        INSET,
+        if active { pal.secondary } else { pal.edge },
+        pal.inset,
     );
     let content = area.shrink2(vec2(10., 6.));
     let response = ui.place(
         content,
         TextEdit::singleline(value)
             .id(id)
-            .hint_text(RichText::new(hint).color(DIM))
+            .hint_text(RichText::new(hint).color(pal.dim))
             .font(sans(14.))
-            .text_color(BRIGHT)
+            .text_color(pal.bright)
             .desired_width(content.width())
             .frame(Frame::NONE)
             .margin(0.)
@@ -62,16 +63,17 @@ fn command(
     accent: Color32,
     id: impl std::hash::Hash + std::fmt::Debug,
 ) -> bool {
+    let pal = palette(ui.ctx());
     let res = click(ui, r, ("swarm-editor", id));
     let hot = res.hovered() || res.has_focus();
-    let bg = blend(PANEL, accent, if hot { 0.22 } else { 0.10 });
+    let bg = blend(pal.panel, accent, if hot { 0.22 } else { 0.10 });
     field(
         ui.painter(),
         r,
         if hot {
             accent
         } else {
-            blend(EDGE, accent, 0.44)
+            blend(pal.edge, accent, 0.44)
         },
         bg,
     );
@@ -166,6 +168,7 @@ impl View {
 
     /// True only for a successful save. Open the new row in the Swarm pane.
     pub fn editor(&mut self, ui: &mut Ui, r: Rect, paused: bool) -> bool {
+        let pal = palette(ui.ctx());
         let x = r.left();
         let y = r.top();
         let p = ui.painter().clone();
@@ -176,14 +179,14 @@ impl View {
             y + 20.,
             if editing { "Edit host" } else { "Add host" },
             sans(16.5),
-            BRIGHT,
+            pal.bright,
         );
         if editing
             && command(
                 ui,
                 rect(r.right() - 83., y + 5., 83., 29.),
                 "Cancel",
-                INK,
+                pal.text,
                 "cancel",
             )
         {
@@ -199,9 +202,9 @@ impl View {
                 area,
                 title,
                 if self.form.source == mode {
-                    VIOLET
+                    pal.secondary
                 } else {
-                    MUTED
+                    pal.muted
                 },
                 title,
             ) {
@@ -214,7 +217,7 @@ impl View {
                 fill(
                     &p,
                     rect(area.left() + 9., area.center().y - 2.5, 5., 5.),
-                    VIOLET,
+                    pal.secondary,
                 );
             }
         }
@@ -229,7 +232,7 @@ impl View {
                 "Use a trusted SSH login. Macs run a verified temporary helper. Linux uses awk."
             },
             sans(13.5),
-            MUTED,
+            pal.muted,
         );
         let address = rect(x, y + 95., (r.width() - 144.) * 0.565, 36.);
         let submit = rect(r.right() - 125., y + 95., 125., 36.);
@@ -239,8 +242,15 @@ impl View {
             submit.left() - address.right() - 20.,
             36.,
         );
-        left(&p, x, y + 78., "SSH alias, name or IP", sans(13.), INK);
-        left(&p, label.left(), y + 78., "Display name", sans(13.), INK);
+        left(&p, x, y + 78., "SSH alias, name or IP", sans(13.), pal.text);
+        left(
+            &p,
+            label.left(),
+            y + 78.,
+            "Display name",
+            sans(13.),
+            pal.text,
+        );
         let a = input(
             ui,
             address,
@@ -271,7 +281,7 @@ impl View {
             (false, true) => "Add Host",
             (false, false) => "Add & connect",
         };
-        if command(ui, submit, submit_label, VIOLET, "commit")
+        if command(ui, submit, submit_label, pal.secondary, "commit")
             || ((a.lost_focus() || b.lost_focus()) && ui.input(|i| i.key_pressed(Key::Enter)))
         {
             match self.commit() {
@@ -292,31 +302,35 @@ impl View {
             rect(x, y + 139., r.width(), 22.),
             notice.unwrap_or(hint),
             sans(13.),
-            if notice.is_some() { CORAL } else { MUTED },
+            if notice.is_some() {
+                pal.danger
+            } else {
+                pal.muted
+            },
             false,
         );
 
-        hline(&p, x, y + 176., r.width(), LINE);
-        left(&p, x, y + 199., "SAVED HOSTS", pixel(21.), BRIGHT);
+        hline(&p, x, y + 176., r.width(), pal.line);
+        left(&p, x, y + 199., "SAVED HOSTS", pal.display(21.), pal.bright);
         right(
             &p,
             r.right(),
             y + 199.,
             format!("{} / {}", self.peers.len(), config::MAX_HOSTS),
             mono(12.),
-            MUTED,
+            pal.muted,
         );
         let area = Rect::from_min_max(pos2(x, y + 218.), pos2(r.right(), r.bottom() - 45.));
         if self.peers.is_empty() {
-            field(&p, area, LINE, INSET);
-            Glyph::Swarm.paint(&p, area.center() - vec2(0., 24.), 30., VIOLET);
+            field(&p, area, pal.line, pal.inset);
+            Glyph::Swarm.paint(&p, area.center() - vec2(0., 24.), 30., pal.secondary);
             center(
                 &p,
                 area.center().x,
                 area.center().y + 8.,
                 "This PC is always included.",
                 sans(15.),
-                INK,
+                pal.text,
             );
             center(
                 &p,
@@ -324,7 +338,7 @@ impl View {
                 area.center().y + 33.,
                 "Add an SSH host to compare live readings.",
                 sans(13.),
-                MUTED,
+                pal.muted,
             );
         } else {
             let mut list = ui.new_child(
@@ -335,25 +349,30 @@ impl View {
             );
             list.set_clip_rect(area);
             list.spacing_mut().item_spacing.y = 0.;
+            list.spacing_mut().scroll.dormant_handle_opacity = 0.72;
+            // Fit four complete two-line entries above the fixed footer.
+            let row_height = (area.height() / 4.).max(46.);
             let mut remove = None;
             ScrollArea::vertical()
                 .auto_shrink([false, false])
-                .show_rows(&mut list, 54., self.peers.len(), |ui, rows| {
+                .show_rows(&mut list, row_height, self.peers.len(), |ui, rows| {
                     for i in rows {
-                        let (row, _) =
-                            ui.allocate_exact_size(vec2(area.width() - 9., 54.), Sense::hover());
+                        let (row, _) = ui.allocate_exact_size(
+                            vec2(area.width() - 9., row_height),
+                            Sense::hover(),
+                        );
                         let p = ui.painter();
                         let cy = row.center().y;
                         let l = row.left() + 11.;
                         let end = row.right() - 8.;
                         if self.form.editing == Some(i) {
-                            fill(p, row, blend(PANEL, VIOLET, 0.08));
+                            fill(p, row, blend(pal.panel, pal.secondary, 0.08));
                         }
-                        hline(p, row.left(), row.bottom() - 1., row.width(), LINE);
+                        hline(p, row.left(), row.bottom() - 1., row.width(), pal.line);
                         let h = &self.peers[i].watch.host;
-                        Glyph::Computer.paint(p, pos2(l + 10., cy), 22., VIOLET);
+                        Glyph::Computer.paint(p, pos2(l + 10., cy), 22., pal.secondary);
                         let text = rect(l + 32., cy - 21., row.width() - 265., 22.);
-                        fit(p, text, h.name(), sans(14.), BRIGHT, false);
+                        fit(p, text, h.name(), sans(14.), pal.bright, false);
                         fit(
                             p,
                             text.translate(vec2(0., 20.)),
@@ -367,7 +386,7 @@ impl View {
                                 h.address()
                             ),
                             mono(12.),
-                            MUTED,
+                            pal.muted,
                             false,
                         );
                         if self.form.removing == Some(i) {
@@ -375,7 +394,7 @@ impl View {
                                 ui,
                                 rect(end - 89., cy - 14., 89., 28.),
                                 "Cancel",
-                                INK,
+                                pal.text,
                                 ("keep", i),
                             ) {
                                 self.form.removing = None;
@@ -384,7 +403,7 @@ impl View {
                                 ui,
                                 rect(end - 209., cy - 14., 111., 28.),
                                 "Remove Host",
-                                CORAL,
+                                pal.danger,
                                 ("confirm", i),
                             ) {
                                 remove = Some(i);
@@ -394,7 +413,7 @@ impl View {
                                 ui,
                                 rect(end - 163., cy - 14., 65., 28.),
                                 "Edit",
-                                INK,
+                                pal.text,
                                 ("edit", i),
                             ) {
                                 self.edit(Some(i));
@@ -403,7 +422,7 @@ impl View {
                                 ui,
                                 rect(end - 89., cy - 14., 89., 28.),
                                 "Remove",
-                                CORAL,
+                                pal.danger,
                                 ("remove", i),
                             ) {
                                 self.form.removing = Some(i);
@@ -417,20 +436,20 @@ impl View {
                 self.form.notice = Some(e);
             }
         }
-        hline(&p, x, r.bottom() - 36., r.width(), LINE);
+        hline(&p, x, r.bottom() - 36., r.width(), pal.line);
         left(
             &p,
             x,
             r.bottom() - 12.,
             "Manage local load and process recording in Settings → History.",
             sans(12.8),
-            MUTED,
+            pal.muted,
         );
         if command(
             ui,
             rect(r.right() - 124., r.bottom() - 27., 124., 29.),
             "Open Swarm",
-            MINT,
+            pal.accent,
             "open",
         ) {
             self.form = Form::default();

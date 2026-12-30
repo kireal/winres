@@ -6,23 +6,24 @@ use crate::process::{
 };
 use eframe::egui::*;
 
-fn tint(kind: Activity) -> Color32 {
+fn tint(pal: &Palette, kind: Activity) -> Color32 {
     match kind {
-        Activity::DataLoad | Activity::Ssh => CYAN,
-        Activity::Training => GOLD,
-        Activity::Build => BLUE,
-        Activity::Test => MINT,
-        Activity::VersionControl => PINK,
-        Activity::Transfer => CORAL,
-        Activity::Agent => VIOLET,
-        Activity::Shell => MUTED,
+        Activity::DataLoad | Activity::Ssh => pal.network,
+        Activity::Training => pal.warning,
+        Activity::Build => pal.memory,
+        Activity::Test => pal.accent,
+        Activity::VersionControl => pal.upload,
+        Activity::Transfer => pal.danger,
+        Activity::Agent => pal.secondary,
+        Activity::Shell => pal.muted,
     }
 }
 
 pub(super) fn tag(p: &Painter, right: f32, y: f32, work: Work) -> f32 {
+    let pal = palette(p.ctx());
     let (label, color) = match work {
-        Work::One(a) => (a.label(), tint(a)),
-        Work::Mixed => ("Mixed", GOLD),
+        Work::One(a) => (a.label(), tint(&pal, a)),
+        Work::Mixed => ("Mixed", pal.warning),
         Work::Unknown => return right,
     };
     let width = (label.len() as f32 * 7. + 12.).max(38.);
@@ -30,8 +31,8 @@ pub(super) fn tag(p: &Painter, right: f32, y: f32, work: Work) -> f32 {
     field(
         p,
         badge,
-        blend(PANEL, color, 0.34),
-        blend(PANEL, color, 0.09),
+        blend(pal.panel, color, 0.34),
+        blend(pal.panel, color, 0.09),
     );
     center(p, badge.center().x, y, label, mono(11.5), color);
     badge.left() - 7.

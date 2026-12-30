@@ -61,6 +61,7 @@ pub(super) fn show(
     trace: &Trace,
     plot: Plot,
 ) -> Option<(usize, f32, Pos2)> {
+    let pal = palette(ui.ctx());
     let spike = trace.data.spike?;
     let index = spike.index;
     let age = trace.data.points[index].0;
@@ -83,17 +84,17 @@ pub(super) fn show(
     let hot = cursor.is_some_and(|pt| {
         pt.distance_sq(point) <= 64. || label.is_some_and(|r| r.expand(2.).contains(pt))
     });
-    let ink = if hot { BRIGHT } else { color };
+    let ink = if hot { pal.bright } else { color };
     if let Some(label) = label {
         p.line_segment(
             [point, label.clamp(point)],
-            Stroke::new(1., blend(EDGE, ink, 0.85)),
+            Stroke::new(1., blend(pal.edge, ink, 0.85)),
         );
         field(
             p,
             label,
-            blend(EDGE, ink, if hot { 0.90 } else { 0.48 }),
-            blend(INSET, color, 0.09),
+            blend(pal.edge, ink, if hot { 0.90 } else { 0.48 }),
+            blend(pal.inset, color, 0.09),
         );
         p.galley(
             (label.center() - galley.size() * 0.5).round(),
@@ -103,9 +104,9 @@ pub(super) fn show(
     }
     let box_size = if hot { 9. } else { 7. };
     let marker = Rect::from_center_size(point, Vec2::splat(box_size));
-    fill(p, marker.expand(1.), INSET);
+    fill(p, marker.expand(1.), pal.inset);
     fill(p, marker, ink);
-    fill(p, marker.shrink(2.), INSET);
+    fill(p, marker.shrink(2.), pal.inset);
     if !hot {
         return None;
     }

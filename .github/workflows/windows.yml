@@ -96,13 +96,12 @@ jobs:
           cat > notes.md <<'NOTES'
           **Windows x64** · Download **WinRes.exe** below and open it. No installer or administrator access is required. This build is unsigned. Tested on Windows 11 x64 with OpenGL graphics.
 
-          **Exit your previous copy before upgrading.** In 0.6.1, **X** and **Ctrl+W** hide WinRes in the notification area so sampling can continue. Click the icon or reopen the EXE to return. Use **Ctrl+Q** to quit.
+          **Exit your previous copy before upgrading.** Press **Ctrl+Q** to quit. **X** and **Ctrl+W** leave the app running in the notification area.
 
-          - Choose **Top processes** from any chart detail to see what uses that resource. Follow the arrow beside a Byte finding to the process it names. Swarm distinguishes **Delayed** readings from **Offline** hosts.
-          - Press **T** to follow a process tree. Use **Usage** to graph a group and **Tasks** to compare work by agent, CPU cores and RAM on one PC or across your Swarm.
-          - Ask Byte which task uses the most memory. Open **Ctrl+R → Tasks now** to freeze a live report and copy its breakdown. Live tasks work with recording off.
-          - Use [Fleets](https://github.com/kireal/winres/blob/v0.6.1/docs/CLI.md#monitor-a-fleet) to import worker progress, status and process trees from a local JSON feed. [SSH job labels](https://github.com/kireal/winres/blob/v0.6.1/docs/CLI.md#link-an-ssh-job) can connect a supervised job across hosts.
-          - Log-only jobs now stay confirmed for two hours after check-in. Reservations retain their two-minute timeout. Task views and fleet reports pause the browser viewer.
+          - Press **F1** and choose Night Pixel, Expanse, Winamp Classic, Cascade or Studio. Cascade pairs a mountain lake with Skye the blue jay.
+          - Press **Ctrl+L** to rearrange, resize or hide dashboard tiles. Try **Transfers** for wide network and disk charts.
+          - For a clean Windows look, extract the portable ZIP. Run `.\WinRes.exe theme install .\docs\theme-packs\fluent | Out-String` in PowerShell and choose **F1 → Local → Fluent**.
+          - Open `docs/themes/index.html` from the extracted folder to compare six designs offline. [Create a local theme](https://github.com/kireal/winres/blob/main/themes/README.md) with JSON and optional PNG artwork.
 
           Recording and the viewer start off. There are no preconfigured SSH hosts.
 

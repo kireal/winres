@@ -2,12 +2,8 @@ use std::env;
 use std::fs;
 use std::path::PathBuf;
 
-#[path = "assets/lookout.rs"]
-mod lookout;
 #[path = "assets/mascot.rs"]
 mod mascot;
-#[path = "assets/skyline.rs"]
-mod skyline;
 
 fn rgba_png(data: &[u8], width: u32, height: u32) -> Vec<u8> {
     let mut out = Vec::new();
@@ -40,8 +36,6 @@ fn icon() -> Vec<u8> {
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=assets/mascot.rs");
-    println!("cargo:rerun-if-changed=assets/lookout.rs");
-    println!("cargo:rerun-if-changed=assets/skyline.rs");
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     // The Windows SSH client takes the complete collector as one argument.
     // Preserve AWK statement boundaries, including continuation lines.
@@ -60,18 +54,7 @@ fn main() {
     let ico = out.join("WinRes.ico");
     fs::write(&ico, icon()).unwrap();
     fs::write(out.join("mascot.rgba"), mascot::logo(96)).unwrap();
-    fs::write(out.join("skyline.rgba"), skyline::render()).unwrap();
-    let poses: Vec<u8> = (0..5).flat_map(lookout::render).collect();
-    assert_eq!(poses.len(), 160 * 56 * 4 * 5);
-    // The viewer reuses the same artwork and does not fetch external assets.
     fs::write(out.join("icon.png"), rgba_png(&mascot::logo(512), 512, 512)).unwrap();
-    fs::write(
-        out.join("skyline.png"),
-        rgba_png(&skyline::render(), 480, 40),
-    )
-    .unwrap();
-    fs::write(out.join("byte.png"), rgba_png(&poses, 160, 56 * 5)).unwrap();
-    fs::write(out.join("byte.rgba"), poses).unwrap();
     if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         winresource::WindowsResource::new()
             .set_icon(ico.to_str().unwrap())

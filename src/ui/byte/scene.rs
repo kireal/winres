@@ -1,5 +1,6 @@
-//! Byte's desk. All coordinates are pixels in the original 160 × 56 portrait.
-use super::{ANIMATION, Duration, EDGE, Report, click, hline, rgb};
+//! All guides share the original 160 × 56 desk coordinates.
+use super::{Duration, Persona, Report, Skin, click, hline, palette, rgb};
+use crate::ui::theme::{Design, pack::preset};
 use eframe::egui::*;
 
 const CREAM: u32 = 0xfff0ba;
@@ -9,26 +10,74 @@ const MINT: u32 = 0x71ffda;
 const ICE: u32 = 0xd1deff;
 
 pub(super) struct Scene {
-    texture: TextureHandle,
+    portraits: [std::cell::OnceCell<TextureHandle>; Skin::ALL.len()],
     next_blink: f64,
     blinking: bool,
     entered: Option<f64>,
     heart: Option<f64>,
 }
 
+// Center the face without squeezing the 160 × 56 scene into a square.
+// All insets share the guide's first frame and lazy texture cache.
+fn portrait_uv(r: Rect) -> Rect {
+    let width = (r.aspect_ratio() * 56. / 160.).min(1.);
+    Rect::from_center_size(pos2(0.5, 0.1), vec2(width, 0.2))
+}
+
+impl super::Byte {
+    pub(in crate::ui) fn preview(&self, p: &Painter, r: Rect, theme: &Design) {
+        let (texture, uv) = self.scene.portrait(p.ctx(), theme, r);
+        p.image(texture, r, uv, Color32::WHITE);
+    }
+
+    pub(in crate::ui) fn avatar(&self, p: &Painter, r: Rect) {
+        let theme = palette(p.ctx());
+        let (texture, uv) = self.scene.portrait(p.ctx(), &theme, r);
+        let radius = if theme.id.light() { 9. } else { 2. };
+        p.add(epaint::RectShape::filled(r, radius, Color32::WHITE).with_texture(texture, uv));
+    }
+}
+
 impl Scene {
     pub(super) fn new(ctx: &Context) -> Self {
         Self {
-            texture: ctx.load_texture(
-                "Byte's desk",
-                ColorImage::from_rgba_unmultiplied([160, 56 * 5], ANIMATION),
-                TextureOptions::NEAREST,
-            ),
+            portraits: Default::default(),
             next_blink: ctx.input(|i| i.time) + 28.,
             blinking: false,
             entered: None,
             heart: None,
         }
+    }
+
+    fn texture(&self, ctx: &Context, skin: Skin) -> TextureId {
+        self.portraits[skin as usize]
+            .get_or_init(|| {
+                let sampling = if matches!(skin, Skin::Night | Skin::Winamp) {
+                    TextureOptions::NEAREST
+                } else {
+                    TextureOptions::LINEAR
+                };
+                preset(skin)
+                    .design
+                    .portrait
+                    .as_ref()
+                    .expect("preset portrait")
+                    .upload(ctx, skin.guide().name(), sampling)
+            })
+            .id()
+    }
+
+    fn portrait(&self, ctx: &Context, theme: &Design, r: Rect) -> (TextureId, Rect) {
+        if let Some(art) = &theme.portrait {
+            return (art.texture(ctx), art.uv(r.aspect_ratio(), 0));
+        }
+        (self.texture(ctx, theme.guide.skin), portrait_uv(r))
+    }
+
+    fn paint(&self, p: &Painter, r: Rect, skin: Skin, pose: usize) {
+        let v = pose as f32 * 0.2;
+        let uv = Rect::from_min_max(pos2(0., v), pos2(1., v + 0.2));
+        p.image(self.texture(p.ctx(), skin), r, uv, Color32::WHITE);
     }
 
     // Start blinks on an existing frame, even at a five-second sample interval.
@@ -53,13 +102,16 @@ impl Scene {
         paused: bool,
     ) -> bool {
         let picture = click(ui, r, "cycle-byte");
-        picture.widget_info(|| WidgetInfo::labeled(Role::Button, true, "Greet Byte"));
+        let pal = palette(ui.ctx());
+        picture.widget_info(|| {
+            WidgetInfo::labeled(Role::Button, true, format!("Greet {}", pal.guide.name()))
+        });
         if !ui.is_visible() {
             return picture.clicked();
         }
         let p = ui.painter();
         let (now, pointer) = ui.input(|i| (i.time, i.pointer.hover_pos()));
-        let active = motion && !paused;
+        let active = motion && !paused && pal.reactive_guide();
         let pointer = pointer.filter(|pos| {
             active
                 && ui.ctx().content_rect().contains(*pos)
@@ -95,44 +147,53 @@ impl Scene {
         } else {
             pose
         };
-        let v = pose as f32 * 0.2;
-        p.image(
-            self.texture.id(),
-            r,
-            Rect::from_min_max(pos2(0., v), pos2(1., v + 0.2)),
-            Color32::WHITE,
-        );
-        if active {
+        let skin = pal.guide.skin;
+        if let Some(art) = &pal.portrait {
+            p.image(
+                art.texture(p.ctx()),
+                r,
+                art.uv(r.aspect_ratio(), pose),
+                Color32::WHITE,
+            );
+        } else {
+            self.paint(p, r, skin, pose);
+        }
+        if active && pal.portrait.is_none() {
             let mut art = Pixels::new(r);
             let tick = (now * 2.6) as i32;
-            art.desk(report, tick, hover);
-            if let (Some(cursor), Some(local)) = (pointer, local) {
-                art.look(pose, local);
-                let screen = ui.ctx().content_rect();
-                art.ship((cursor - screen.min) / screen.size());
+            if skin == Skin::Night {
+                art.desk(report, tick, hover);
+                if let (Some(cursor), Some(local)) = (pointer, local) {
+                    art.look(pose, local);
+                    let screen = ui.ctx().content_rect();
+                    art.ship((cursor - screen.min) / screen.size());
+                }
+                if let Some(t) = comet {
+                    let x = 143 - (t * 28.) as i32;
+                    let y = 3 + (t * 13.) as i32;
+                    art.bar(x + 5, y - 2, 3, 1, 0xa686df);
+                    art.bar(x + 2, y - 1, 4, 1, 0xffa9b3);
+                    art.spark(x, y, GOLD);
+                }
+                if let Some(t) = heart {
+                    // Curve around the crescent moon and Byte's right ear.
+                    let x = 114 - (t * 9.).round() as i32;
+                    let y = 18 - (t * 14.) as i32;
+                    art.heart(x, y);
+                    art.spark(122, y + 4, MINT);
+                    art.spark(x - 5, y - 5, GOLD);
+                }
+            } else {
+                art.reactions(skin.voice(), tick, hover, heart);
             }
-            if let Some(t) = comet {
-                let x = 143 - (t * 28.) as i32;
-                let y = 3 + (t * 13.) as i32;
-                art.bar(x + 5, y - 2, 3, 1, 0xa686df);
-                art.bar(x + 2, y - 1, 4, 1, 0xffa9b3);
-                art.spark(x, y, GOLD);
-            }
-            if let Some(t) = heart {
-                // Curve around the crescent moon and Byte's right ear.
-                let x = 114 - (t * 9.).round() as i32;
-                let y = 18 - (t * 14.) as i32;
-                art.heart(x, y);
-                art.spark(122, y + 4, MINT);
-                art.spark(x - 5, y - 5, GOLD);
-            }
-            if comet.is_some() || heart.is_some() {
+            if (skin == Skin::Night && comet.is_some()) || heart.is_some() {
                 ui.ctx().request_repaint_after(Duration::from_millis(65));
             }
             p.with_clip_rect(r).add(art.mesh);
         }
-        hline(p, r.left(), r.top(), r.width(), EDGE);
-        hline(p, r.left(), r.bottom(), r.width(), EDGE);
+        let edge = pal.edge;
+        hline(p, r.left(), r.top(), r.width(), edge);
+        hline(p, r.left(), r.bottom(), r.width(), edge);
         picture.clicked()
     }
 }
@@ -167,6 +228,98 @@ impl Pixels {
         self.bar(x, y, 1, 1, color);
     }
 
+    // Only use existing sampling frames for idle motion. The brief greeting
+    // is the only part of these scenes that needs extra repaints.
+    fn reactions(&mut self, guide: Persona, tick: i32, hover: Option<Vec2>, heart: Option<f64>) {
+        let turn = tick as f32 * 0.64;
+        let (x, y, dx) = match guide {
+            Persona::Vega => {
+                // The blip on the port orbital plot tracks the pointer.
+                let angle = hover.map_or(turn, |pt| (pt.y - 36.).atan2(pt.x - 22.));
+                let x = 22 + (10. * angle.cos()) as i32;
+                let y = 36 + (4.5 * angle.sin()) as i32;
+                self.bar(x - 1, y - 1, 2, 2, 0xf1ffff);
+                if tick.rem_euclid(3) == 0 {
+                    self.spark(62, 4, 0xffac62);
+                }
+                if hover.is_some() {
+                    self.spark(30, 9, ICE);
+                    self.spark(135, 20, 0x62e7ff);
+                }
+                (45, 13, 9)
+            }
+            Persona::Riff => {
+                // Reflected light sweeps the two grooves in opposite directions.
+                for (x, d) in [(32, -1), (128, 1)] {
+                    self.bar(
+                        x + d * (11. * turn.cos()) as i32,
+                        45 + (3. * turn.sin()) as i32,
+                        2,
+                        1,
+                        ICE,
+                    );
+                }
+                if let Some(pt) = hover {
+                    let x = 33 + (pt.x / 24.) as i32;
+                    self.bar(x, 9, 3, 2, GOLD);
+                    self.bar(x + 2, 4, 1, 6, GOLD);
+                    self.bar(x + 3, 5, 2, 1, GOLD);
+                    self.spark(29, 6, MINT);
+                }
+                (122, 11, 3)
+            }
+            Persona::Skye => {
+                // Sunlight catches the lake. A monarch follows the cursor
+                // on the same side of the perch, clear of Skye's face.
+                let phase = tick.rem_euclid(17);
+                self.bar(35 + phase, 38, 3, 1, 0xd0fbff);
+                self.bar(136 - phase, 43, 4, 1, 0xf3ffff);
+                if tick.rem_euclid(3) == 0 {
+                    self.spark(123 + phase, 36, 0xfff2b0);
+                }
+                if let Some(pt) = hover {
+                    let x = if pt.x < 80. {
+                        9. + pt.x * 0.54
+                    } else {
+                        105. + (pt.x - 80.) * 0.55
+                    };
+                    let x = x.round() as i32;
+                    let y = (7. + pt.y * 0.56 + turn.sin() * 2.).round() as i32;
+                    let w = 2 + tick.rem_euclid(2);
+                    for dir in [-1, 1] {
+                        let side = if dir < 0 { x - w } else { x + 1 };
+                        self.bar(side, y - 2, w, 3, 0xfa7929);
+                        self.dot(x + w * dir, y - 2, 0x273445);
+                        self.dot(x + dir, y + 1, 0xffbc43);
+                    }
+                    self.bar(x, y - 1, 1, 3, 0x273445);
+                }
+                (109, 14, 5)
+            }
+            Persona::Quill => {
+                // Glint on the brass lamp and a moving tab in the notebook.
+                let n = hover.map_or(0, |pt| ((pt.x / 160.) * 10.) as i32);
+                self.bar(87 + n, 49, 2, 4, 0x5a60df);
+                if tick.rem_euclid(5) == 0 {
+                    self.spark(124, 16, 0xfff4b0);
+                }
+                if hover.is_some() {
+                    self.spark(98, 9, 0xffec91);
+                    self.spark(57, 20, 0xffffff);
+                }
+                (49, 10, 7)
+            }
+            Persona::Byte => return,
+        };
+        if let Some(t) = heart {
+            let t = t as f32 / 0.84;
+            let x = x - (t * dx as f32).round() as i32;
+            let y = y - (t * (y - 5) as f32).round() as i32;
+            self.heart(x, y);
+            self.spark(x - 7, y + 1, CREAM);
+        }
+    }
+
     fn spark(&mut self, x: i32, y: i32, color: u32) {
         self.bar(x - 1, y, 3, 1, color);
         self.bar(x, y - 2, 1, 5, color);
@@ -192,7 +345,13 @@ impl Pixels {
 
     fn pixel(pose: usize, x: i32, y: i32) -> u32 {
         let i = (pose * 160 * 56 + (y * 160 + x) as usize) * 4;
-        u32::from_be_bytes([0, ANIMATION[i], ANIMATION[i + 1], ANIMATION[i + 2]])
+        let pixels = preset(Skin::Night)
+            .design
+            .portrait
+            .as_ref()
+            .expect("Byte portrait")
+            .pixels();
+        u32::from_be_bytes([0, pixels[i], pixels[i + 1], pixels[i + 2]])
     }
 
     /// Slide only the lit glass pixels on each scanline. The eyes, including
@@ -355,7 +514,14 @@ mod tests {
 
     #[test]
     fn picture_keeps_its_click_and_reactions_settle() {
+        for skin in Skin::ALL {
+            check_scene(skin);
+        }
+    }
+
+    fn check_scene(skin: Skin) {
         let ctx = Context::default();
+        skin.install(&ctx);
         let mut scene = Scene::new(&ctx);
         let picture = Rect::from_min_size(pos2(180., 30.), vec2(320., 112.));
         let at = picture.center();
@@ -381,7 +547,7 @@ mod tests {
             let mut pixels = 0;
             for s in &output.shapes {
                 if let Shape::Mesh(mesh) = &s.shape {
-                    if mesh.texture_id == scene.texture.id() {
+                    if mesh.texture_id == scene.texture(&ctx, skin) {
                         pose = Some((mesh.vertices[0].uv.y * 5.).round() as usize);
                     } else if s.clip_rect == picture {
                         pixels += mesh.vertices.len();

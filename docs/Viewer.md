@@ -13,6 +13,8 @@ The link’s fragment after `#` contains the session key. The page removes it fr
 
 ## Explore
 
+Explore follows the desktop theme, companion and chart style. It keeps its own responsive layout and time range. Local packs supply validated colors, guide labels and small image previews through authenticated snapshots. Their original PNG files, manifests and paths stay on the PC. A theme change refreshes the browser without interrupting chart inspection.
+
 Choose **This PC** or **Swarm** independently of the desktop window. Open a row from the machine list to inspect one host. Use **30s**, **1m** or **5m**. Select a chart title to expand it. Slide, hover or use the arrow keys to inspect the same timestamp on all charts. **Live** returns to the current measurements.
 
 Use **Swarm → Replay** to compare the recent graphs on a shared timeline. It only uses up to five minutes of live chart data. The full [archive report](SwarmAnalytics.md) is available on the PC.

@@ -27,13 +27,13 @@ fn age(at: u64, now: u64) -> String {
     }
 }
 
-fn color(state: State) -> Color32 {
+fn color(state: State) -> Tone {
     match state {
-        State::Running => MINT,
-        State::Pending => GOLD,
-        State::Done => CYAN,
-        State::Failed | State::Interrupted => CORAL,
-        State::Unknown | State::Terminated => MUTED,
+        State::Running => Tone::Live,
+        State::Pending => Tone::Warning,
+        State::Done => Tone::Info,
+        State::Failed | State::Interrupted => Tone::Error,
+        State::Unknown | State::Terminated => Tone::Neutral,
     }
 }
 
@@ -78,6 +78,7 @@ impl Panel {
 
     /// Returns true only on explicit navigation back to the personal dashboard.
     pub(super) fn show(&mut self, ui: &mut Ui, r: Rect, y: f32, private: bool) -> bool {
+        let pal = palette(ui.ctx());
         let p = ui.painter();
         self.reader.refresh_button(ui, r, y);
         ui.ctx().request_repaint_after(Duration::from_secs(1));
@@ -133,7 +134,7 @@ impl Panel {
                 caption,
                 &format!("{}  ·  Private", self.selected),
                 sans(14.),
-                INK,
+                pal.text,
                 false,
             );
             let inputs = fleet
@@ -142,9 +143,9 @@ impl Panel {
                 .map(|w| {
                     let fresh = fleet.worker_fresh(w, now);
                     let status = if !fresh {
-                        ("Stale".into(), GOLD)
+                        ("Stale".into(), Tone::Warning)
                     } else if w.processes.is_none() {
-                        ("No tree reported".into(), MUTED)
+                        ("No tree reported".into(), Tone::Neutral)
                     } else {
                         (w.state.label().to_owned(), color(w.state))
                     };
@@ -173,7 +174,7 @@ impl Panel {
                 "Agent reports  ·  Private to this PC"
             },
             sans(13.),
-            MUTED,
+            pal.muted,
             false,
         );
         if selector(ui, side, fleets, now, &mut self.selected) {
@@ -240,25 +241,38 @@ fn mask(data: Fleets) -> Fleets {
 }
 
 fn selector(ui: &mut Ui, r: Rect, fleets: &Fleets, now: u64, current: &mut String) -> bool {
+    let pal = palette(ui.ctx());
     let p = ui.painter();
     let x = r.left();
     let y = r.top();
-    vline(p, r.right() + 8., y, r.height(), EDGE);
+    vline(p, r.right() + 8., y, r.height(), pal.edge);
     let home = r.with_max_y(y + 51.);
     let back = click(ui, home, "personal-swarm");
-    field(p, home, if back.hovered() { MINT } else { EDGE }, INSET);
-    Glyph::Computer.paint(p, pos2(x + 21., y + 25.), 20., MINT);
-    left(p, x + 41., y + 17., "Personal", sans(14.5), BRIGHT);
-    left(p, x + 41., y + 35., "This PC + SSH", sans(12.), MUTED);
-    Glyph::ArrowRight.paint(p, pos2(r.right() - 16., y + 25.), 12., MUTED);
+    field(
+        p,
+        home,
+        if back.hovered() { pal.accent } else { pal.edge },
+        pal.inset,
+    );
+    Glyph::Computer.paint(p, pos2(x + 21., y + 25.), 20., pal.accent);
+    left(p, x + 41., y + 17., "Personal", sans(14.5), pal.bright);
+    left(p, x + 41., y + 35., "This PC + SSH", sans(12.), pal.muted);
+    Glyph::ArrowRight.paint(p, pos2(r.right() - 16., y + 25.), 12., pal.muted);
     if back
         .on_hover_text("Open your personal Swarm. Saved SSH hosts may connect.")
         .clicked()
     {
         return true;
     }
-    left(p, x + 4., y + 77., "REPORTED", mono(12.5), MUTED);
-    right(p, r.right() - 6., y + 77., fleets.len(), mono(12.5), VIOLET);
+    left(p, x + 4., y + 77., "REPORTED", mono(12.5), pal.muted);
+    right(
+        p,
+        r.right() - 6.,
+        y + 77.,
+        fleets.len(),
+        mono(12.5),
+        pal.secondary,
+    );
     let area = r.with_min_y(y + 94.);
     let mut child = ui.new_child(
         UiBuilder::new()
@@ -281,14 +295,14 @@ fn selector(ui: &mut Ui, r: Rect, fleets: &Fleets, now: u64, current: &mut Strin
                         p,
                         row,
                         if active {
-                            blend(EDGE, VIOLET, 0.6)
+                            blend(pal.edge, pal.secondary, 0.6)
                         } else {
-                            EDGE
+                            pal.edge
                         },
                         if active {
-                            blend(PANEL, VIOLET, 0.13)
+                            blend(pal.panel, pal.secondary, 0.13)
                         } else {
-                            RAISED
+                            pal.raised
                         },
                     );
                 }
@@ -297,7 +311,7 @@ fn selector(ui: &mut Ui, r: Rect, fleets: &Fleets, now: u64, current: &mut Strin
                 fill(
                     p,
                     rect(x + 11., top + 16., 7., 7.),
-                    if fresh { MINT } else { GOLD },
+                    if fresh { pal.accent } else { pal.warning },
                 );
                 let title = rect(x + 26., top + 8., row.width() - 33., 22.);
                 fit(
@@ -305,7 +319,7 @@ fn selector(ui: &mut Ui, r: Rect, fleets: &Fleets, now: u64, current: &mut Strin
                     title,
                     name,
                     sans(14.),
-                    if active { VIOLET } else { BRIGHT },
+                    if active { pal.secondary } else { pal.bright },
                     false,
                 );
                 let count = fleet.workers.len();
@@ -322,7 +336,7 @@ fn selector(ui: &mut Ui, r: Rect, fleets: &Fleets, now: u64, current: &mut Strin
                         if count == 1 { "" } else { "s" }
                     ),
                     sans(12.5),
-                    if fresh { MUTED } else { GOLD },
+                    if fresh { pal.muted } else { pal.warning },
                     false,
                 );
                 if res.on_hover_text(name).clicked() {
@@ -334,23 +348,33 @@ fn selector(ui: &mut Ui, r: Rect, fleets: &Fleets, now: u64, current: &mut Strin
 }
 
 fn empty(ui: &Ui, r: Rect) {
+    let pal = palette(ui.ctx());
     let p = ui.painter();
     let Pos2 { x, y } = r.center();
-    Glyph::Swarm.paint(p, pos2(x, y - 82.), 38., VIOLET);
-    center(p, x, y - 32., "NO FLEETS YET", pixel(28.), BRIGHT);
+    Glyph::Swarm.paint(p, pos2(x, y - 82.), 38., pal.secondary);
+    center(p, x, y - 32., "NO FLEETS YET", pal.display(28.), pal.bright);
     center(
         p,
         x,
         y + 2.,
         "Ask an agent to send a snapshot from its launcher to this PC.",
         sans(14.),
-        MUTED,
+        pal.muted,
     );
     let cmd = r"Get-Content -Raw fleet.json | .\WinRes.exe swarm sync demo";
     let area = Rect::from_center_size(pos2(x, y + 51.), vec2(556., 42.));
     let target = click(ui, area, "copy-fleet-command");
-    field(p, area, if target.hovered() { MINT } else { EDGE }, INSET);
-    center(p, x - 23., y + 51., cmd, mono(13.), MINT);
+    field(
+        p,
+        area,
+        if target.hovered() {
+            pal.accent
+        } else {
+            pal.edge
+        },
+        pal.inset,
+    );
+    center(p, x - 23., y + 51., cmd, mono(13.), pal.accent);
     let copied = ui
         .data(|d| d.get_temp::<f64>(target.id))
         .is_some_and(|until| ui.input(|i| i.time < until));
@@ -360,7 +384,7 @@ fn empty(ui: &Ui, r: Rect) {
         y + 51.,
         if copied { "Copied" } else { "Copy" },
         sans(13.),
-        if copied { MINT } else { INK },
+        if copied { pal.accent } else { pal.text },
     );
     let id = target.id;
     if target
@@ -378,22 +402,23 @@ fn empty(ui: &Ui, r: Rect) {
         y + 103.,
         "Reports update here automatically. WinRes never contacts the provider.",
         sans(13.),
-        MUTED,
+        pal.muted,
     );
 }
 
 fn overview(ui: &Ui, r: Rect, name: &str, f: &Snapshot, s: &Summary, now: u64) -> Rect {
+    let pal = palette(ui.ctx());
     let p = ui.painter();
     let x = r.left();
     let y = r.top();
     let fresh = f.fresh(f.observed_ms, now);
-    let status = if fresh { MINT } else { GOLD };
+    let status = if fresh { pal.accent } else { pal.warning };
     let badge = rect(r.right() - 174., y + 4., 174., 29.);
     field(
         p,
         badge,
-        blend(EDGE, status, 0.4),
-        blend(INSET, status, 0.07),
+        blend(pal.edge, status, 0.4),
+        blend(pal.inset, status, 0.07),
     );
     let ago = age(f.observed_ms, now);
     center(
@@ -410,7 +435,7 @@ fn overview(ui: &Ui, r: Rect, name: &str, f: &Snapshot, s: &Summary, now: u64) -
         title,
         f.label.as_deref().unwrap_or(name),
         sans(21.),
-        BRIGHT,
+        pal.bright,
         false,
     );
     ui.interact(title, ui.scope_id().with("fleet-title"), Sense::hover())
@@ -419,7 +444,7 @@ fn overview(ui: &Ui, r: Rect, name: &str, f: &Snapshot, s: &Summary, now: u64) -
             f.label.as_deref().unwrap_or("Fleet")
         ));
     let metrics = rect(x, y + 47., r.width(), 88.);
-    field(p, metrics, EDGE, INSET);
+    field(p, metrics, pal.edge, pal.inset);
     let c = s.totals.coverage;
     let d = s.totals.reading;
     let running = c.active.count_ones();
@@ -434,7 +459,7 @@ fn overview(ui: &Ui, r: Rect, name: &str, f: &Snapshot, s: &Summary, now: u64) -
             "WORKERS",
             n.to_string(),
             format!("{seen} fresh · {} stale", s.stale),
-            VIOLET,
+            pal.secondary,
         ),
         (
             "RUNNING",
@@ -444,9 +469,9 @@ fn overview(ui: &Ui, r: Rect, name: &str, f: &Snapshot, s: &Summary, now: u64) -
                 .unwrap_or(0)
                 .to_string(),
             format!("{running} fresh"),
-            if fresh { MINT } else { MUTED },
+            if fresh { pal.accent } else { pal.muted },
         ),
-        ("CPU", fmt::percent(d.cpu), coverage(c.cpu), CYAN),
+        ("CPU", fmt::percent(d.cpu), coverage(c.cpu), pal.network),
         (
             "MEMORY",
             fmt::percent(
@@ -454,7 +479,7 @@ fn overview(ui: &Ui, r: Rect, name: &str, f: &Snapshot, s: &Summary, now: u64) -
                     .and_then(|[used, total]| crate::history::percent(used, total)),
             ),
             coverage(c.memory),
-            BLUE,
+            pal.memory,
         ),
     ];
     let width = metrics.width() / 4.;
@@ -462,11 +487,11 @@ fn overview(ui: &Ui, r: Rect, name: &str, f: &Snapshot, s: &Summary, now: u64) -
         let sx = x + i as f32 * width;
         let sy = metrics.top();
         if i > 0 {
-            vline(p, sx, sy + 14., 60., EDGE);
+            vline(p, sx, sy + 14., 60., pal.edge);
         }
-        left(p, sx + 15., sy + 18., title, mono(12.), MUTED);
-        left(p, sx + 15., sy + 44., value, pixel(32.), tint);
-        left(p, sx + 15., sy + 69., note, sans(12.5), MUTED);
+        left(p, sx + 15., sy + 18., title, mono(12.), pal.muted);
+        left(p, sx + 15., sy + 44., value, pal.display(32.), tint);
+        left(p, sx + 15., sy + 69., note, sans(12.5), pal.muted);
         let hint = match i {
             2 => d
                 .capacity
@@ -494,13 +519,13 @@ fn overview(ui: &Ui, r: Rect, name: &str, f: &Snapshot, s: &Summary, now: u64) -
         "Report expired. Rows show the last known states. A stale worker may still be running."
             .into()
     };
-    hline(p, x, r.bottom() - 33., r.width(), LINE);
+    hline(p, x, r.bottom() - 33., r.width(), pal.line);
     fit(
         p,
         r.with_min_y(r.bottom() - 27.),
         &note,
         sans(12.5),
-        if fresh { MUTED } else { GOLD },
+        if fresh { pal.muted } else { pal.warning },
         false,
     );
     r.with_min_y(metrics.bottom() + 10.)

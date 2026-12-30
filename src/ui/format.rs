@@ -2,6 +2,9 @@ use crate::history::Metric;
 
 pub const DASH: &str = "—";
 pub const GIB: f64 = (1u64 << 30) as f64;
+pub fn hosts(total: usize) -> &'static str {
+    if total == 1 { "host" } else { "hosts" }
+}
 pub fn gb(value: u64) -> String {
     format!("{:.1} GiB", value as f64 / GIB)
 }

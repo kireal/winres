@@ -1,7 +1,7 @@
-//! Real samples connected with shape-preserving cubics. A missed observation
-//! interrupts measurements and hit testing, but leaves the drawn line intact.
+//! Shared time axis and inspection for curves and LED levels.
+//! A missed reading interrupts measurement and hit testing in both styles.
 pub(super) mod marker;
-use super::{format, glyph::Glyph, style::*};
+use super::{analyzer, format, glyph::Glyph, style::*, theme::GraphStyle};
 use crate::history::{History, MAX_INTERVAL, Metric, Series, Stats};
 use eframe::egui::{
     epaint::{PathStroke, tessellator::Path},
@@ -47,13 +47,17 @@ impl Trace {
 
 // Frequencies that stay close to zero still deserve a visible chart.
 // Choose stable steps for the scale so small fluctuations don't rescale it.
+pub(super) fn load_scale(high: f32) -> f32 {
+    [5.0, 10.0, 20.0, 25.0, 40.0, 50.0, 75.0, 100.0]
+        .into_iter()
+        .find(|v| *v >= high * 1.05)
+        .unwrap_or(100.0)
+}
+
 fn scale_max(traces: &[Trace]) -> f32 {
     let high = traces.iter().map(|t| t.stats().max).fold(0.0, f32::max);
     match traces[0].metric {
-        Metric::Cpu | Metric::Gpu(_) => [5.0, 10.0, 20.0, 25.0, 40.0, 50.0, 75.0, 100.0]
-            .into_iter()
-            .find(|v| *v >= high * 1.05)
-            .unwrap_or(100.0),
+        Metric::Cpu | Metric::Gpu(_) => load_scale(high),
         Metric::Memory | Metric::Vram(_) | Metric::Commit => 100.0,
         Metric::CpuTemp => (high / 10.).ceil().max(10.) * 10.,
         Metric::CpuPower | Metric::GpuPower | Metric::Power(_) => {
@@ -154,6 +158,15 @@ impl<'a> Timeline<'a> {
             seconds,
             step,
             shift: step * (1.0 - trace.tween),
+        }
+    }
+
+    fn window(&self) -> analyzer::Window<'_> {
+        analyzer::Window {
+            series: &self.trace.data,
+            seconds: self.seconds,
+            shift: self.shift,
+            interval: rate_metric(self.trace.metric),
         }
     }
 
@@ -329,25 +342,53 @@ fn interpolate(samples: &[Pos2], curve: &mut Vec<Pos2>) {
     }
 }
 
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
+enum TraceStyle {
+    Line,
+    Area,
+    Levels,
+}
+
+impl TraceStyle {
+    fn for_series(graphs: GraphStyle, mirrored: bool, count: usize, index: usize) -> Self {
+        if count > 1 && !mirrored {
+            // Overlays always keep curves. Fill only the first reading.
+            return if index == 0 { Self::Area } else { Self::Line };
+        }
+        match graphs {
+            GraphStyle::Curve => Self::Area,
+            GraphStyle::Levels => Self::Levels,
+        }
+    }
+
+    fn columns(self) -> bool {
+        self == Self::Levels
+    }
+}
+
 #[derive(Clone, Copy, PartialEq)]
 struct Plot {
+    bright: Color32,
     area: Rect,
     scale: f32,
     previous_scale: f32,
     ppp: f32,
     invert: bool,
-    filled: bool,
+    style: TraceStyle,
     color: Color32,
 }
 
 impl Plot {
     /// The closest timestamp may miss a spike when many readings share one
-    /// pixel. If a measured point is under the cursor, prefer it. Walk only
-    /// the connected neighbours in that pixel, never across a missing value.
+    /// pixel or column. Check only the connected readings that contribute
+    /// to that pixel or column, never across a missing value.
     fn hit(self, trace: &Trace, cursor: Pos2) -> Option<(usize, Pos2)> {
         let timeline = Timeline::new(trace);
         let age = age_at(self.area, cursor.x, timeline.seconds);
-        let tolerance = (2.0 * timeline.seconds / (self.area.width() - 4.0)).min(0.25);
+        // At the fastest cadence a missed interval is 0.5 s. Keep the
+        // middle of that hole clear of both columns' snap targets.
+        let limit = if self.style.columns() { 0.125 } else { 0.25 };
+        let tolerance = (2.0 * timeline.seconds / (self.area.width() - 4.0)).min(limit);
         let index = timeline.nearest(age, tolerance)?;
         let points = &trace.data.points;
         let mut hit = (index, self.position(&timeline, index, points[index].1?));
@@ -360,7 +401,12 @@ impl Plot {
                 && stamp <= trace.data.seconds
             {
                 let pt = self.position(&timeline, i, v);
-                if (pt.x - cursor.x).abs() * self.ppp > 1.0 || pt.x < self.area.left() + 2.0 {
+                let outside = if self.style.columns() {
+                    !timeline.window().covers(i, self.area, cursor.x)
+                } else {
+                    (pt.x - cursor.x).abs() * self.ppp > 1.0
+                };
+                if outside || pt.x < self.area.left() + 2.0 {
                     break;
                 }
                 let dy = (pt.y - cursor.y).abs();
@@ -374,7 +420,7 @@ impl Plot {
         Some(hit)
     }
 
-    fn position(self, timeline: &Timeline<'_>, i: usize, value: f32) -> Pos2 {
+    fn normalized(self, timeline: &Timeline<'_>, i: usize, value: f32) -> f32 {
         let t = timeline.trace;
         let points = &t.data.points;
         let normalized = |v: f32| {
@@ -384,14 +430,18 @@ impl Plot {
             let old = (v / self.previous_scale).min(1.0);
             lerp(old..=v / self.scale, t.tween)
         };
-        let shown = if i + 1 == points.len()
+        if i + 1 == points.len()
             && timeline.step > 0.0
             && let Some(prev) = points[i - 1].1
         {
             lerp(normalized(prev)..=value / self.scale, t.tween)
         } else {
             normalized(value)
-        };
+        }
+    }
+
+    fn position(self, timeline: &Timeline<'_>, i: usize, value: f32) -> Pos2 {
+        let shown = self.normalized(timeline, i, value);
         pos2(
             x_pos(self.area, timeline.age(i), timeline.seconds),
             ordinate(self.area, shown, 1.0, self.invert),
@@ -418,10 +468,10 @@ impl Plot {
             };
             // Reserve together for the fill, two antialiased strokes and
             // the end marker. Sharp corners can still add bevel vertices.
-            let fill = if self.filled { 2 } else { 0 };
+            let fill = if self.style == TraceStyle::Area { 2 } else { 0 };
             mesh.reserve_vertices(curve.len() * (8 + fill) + 8);
             mesh.reserve_triangles(curve.len() * (12 + fill) + 8);
-            if self.filled {
+            if self.style == TraceStyle::Area {
                 let base = if self.invert {
                     self.area.top()
                 } else {
@@ -453,11 +503,21 @@ impl Plot {
     }
 
     fn mesh(self, t: &Trace, first: usize) -> Mesh {
+        let timeline = Timeline::new(t);
+        if self.style == TraceStyle::Levels {
+            return analyzer::levels(
+                self.area,
+                self.ppp,
+                self.color,
+                self.invert,
+                timeline.window(),
+                |i, v| self.normalized(&timeline, i, v),
+            );
+        }
         let points = &t.data.points;
         let mut mesh = Mesh::default();
         let mut samples = Vec::with_capacity(points.len() - first + 2);
         let r = self.area;
-        let timeline = Timeline::new(t);
         for (i, &(age, value)) in points.iter().enumerate().skip(first) {
             // Connect the real readings on either side of a missed poll.
             // The source-filtered series keeps its timestamps and holes, so
@@ -496,9 +556,42 @@ impl Plot {
         {
             let marker = Rect::from_center_size(pt, vec2(4.0, 4.0));
             mesh.add_colored_rect(marker, self.color);
-            mesh.add_colored_rect(marker.shrink(1.0), BRIGHT);
+            mesh.add_colored_rect(marker.shrink(1.0), self.bright);
         }
         mesh
+    }
+}
+
+/// Small group charts use the dashboard's stroke and fill. Break paths
+/// wherever the selected activity was absent from an observation.
+pub(super) fn group_curve(
+    p: &Painter,
+    area: Rect,
+    color: Color32,
+    points: impl Iterator<Item = Option<Pos2>>,
+) {
+    let plot = Plot {
+        bright: palette(p.ctx()).bright,
+        area,
+        color,
+        scale: 1.,
+        previous_scale: 1.,
+        ppp: p.ctx().pixels_per_point(),
+        invert: false,
+        style: TraceStyle::Area,
+    };
+    let mut mesh = Mesh::default();
+    let mut path = Vec::new();
+    for point in points.chain([None]) {
+        if let Some(pt) = point {
+            path.push(pt);
+        } else if !path.is_empty() {
+            plot.stroke(&mut path, &mut mesh);
+            path.clear();
+        }
+    }
+    if !mesh.vertices.is_empty() {
+        p.add(Shape::mesh(mesh));
     }
 }
 
@@ -516,10 +609,10 @@ fn draw_trace(
     t: &Trace,
     top: f32,
     invert: bool,
-    filled: bool,
+    style: TraceStyle,
 ) -> Plot {
     let p = p.with_clip_rect(r);
-    let id = ui.scope_id().with(("curve", t.metric, invert, filled));
+    let id = ui.scope_id().with(("trace", t.metric, invert, style));
     let cache = ui.data(|d| d.get_temp::<Cached>(id));
     let mut previous_scale = cache.as_ref().map_or(top, |c| c.plot.scale);
     if let Some(c) = &cache
@@ -528,12 +621,13 @@ fn draw_trace(
         previous_scale = c.plot.previous_scale;
     }
     let plot = Plot {
+        bright: palette(p.ctx()).bright,
         area: r,
         scale: top,
         previous_scale,
         ppp: ui.ctx().pixels_per_point(),
         invert,
-        filled,
+        style,
         color: t.color,
     };
     // When the axes are stable, translation is the only transformation
@@ -541,7 +635,10 @@ fn draw_trace(
     // few Hermite segments need fresh tangents on each animation frame.
     let timeline = Timeline::new(t);
     let animated = t.tween < 1.;
+    // Level columns stay anchored to the screen while time advances.
+    // Translating the cached curve prefix would move the LED grid itself.
     let slide = if animated
+        && !style.columns()
         && previous_scale == top
         && t.data.previous_seconds == t.data.seconds
         && timeline.step > 0.
@@ -725,6 +822,7 @@ pub(super) fn readout_rect(screen: Rect, plot: Rect, rows: usize) -> Rect {
 }
 
 pub fn graph(ui: &Ui, plot: Rect, traces: &[Trace], mirrored: bool, axis: bool) {
+    let pal = palette(ui.ctx());
     let Some(selected) = draw_graph(ui, plot, traces, mirrored, axis) else {
         return;
     };
@@ -738,22 +836,22 @@ pub fn graph(ui: &Ui, plot: Rect, traces: &[Trace], mirrored: bool, axis: bool) 
     let mut p = ui.ctx().layer_painter(layer);
     p.set_opacity(ui.opacity());
     let x = card.left() + 12.;
-    panel(&p, card, READOUT_EDGE, RAISED);
-    Glyph::Time.paint(&p, pos2(x + 6., card.top() + 15.), 13., MUTED);
+    panel(&p, card, pal.readout_edge, pal.raised);
+    Glyph::Time.paint(&p, pos2(x + 6., card.top() + 15.), 13., pal.muted);
     left(
         &p,
         x + 21.,
         card.top() + 15.,
         selected.label(),
         mono(12.),
-        INK,
+        pal.text,
     );
-    hline(&p, x, card.top() + 28., card.width() - 24., EDGE);
+    hline(&p, x, card.top() + 28., card.width() - 24., pal.edge);
     for (i, trace) in traces.iter().enumerate() {
         let value = selected.value(trace);
         let y = card.top() + 41. + i as f32 * 22.;
         fill(&p, rect(x, y - 3., 6., 6.), trace.color);
-        let label = left(&p, x + 13., y, trace.name, sans(13.), BRIGHT);
+        let label = left(&p, x + 13., y, trace.name, sans(13.), pal.bright);
         let start = label.right() + 6.;
         let r = rect(start, y - 11., card.right() - 12. - start, 22.);
         fit(
@@ -761,7 +859,11 @@ pub fn graph(ui: &Ui, plot: Rect, traces: &[Trace], mirrored: bool, axis: bool) 
             r,
             &format::metric(trace.metric, value),
             mono(13.),
-            if value.is_some() { trace.color } else { MUTED },
+            if value.is_some() {
+                trace.color
+            } else {
+                pal.muted
+            },
             true,
         );
     }
@@ -774,40 +876,38 @@ pub(super) fn draw_graph(
     mirrored: bool,
     axis: bool,
 ) -> Option<Inspection> {
+    paint_graph(ui, r, traces, mirrored, axis, true)
+}
+
+/// Layout previews share the actual graph renderer and sample cache. The
+/// pointer belongs to the drag controls, so skip inspection and markers.
+pub(super) fn preview(ui: &Ui, r: Rect, traces: &[Trace]) {
+    paint_graph(ui, r, traces, traces.len() == 2, false, false);
+}
+
+fn paint_graph(
+    ui: &Ui,
+    r: Rect,
+    traces: &[Trace],
+    mirrored: bool,
+    axis: bool,
+    inspect: bool,
+) -> Option<Inspection> {
+    let pal = palette(ui.ctx());
     if r.width() < 8.0 || r.height() < 8.0 || traces.is_empty() {
         return None;
     }
     let p = ui.painter().with_clip_rect(r);
-    let top = scale_max(traces);
     let region_r = if axis {
         r.with_max_y(r.bottom() - 20.0)
     } else {
         r
     };
     let g = region_r.shrink(1.0);
-    let rows = if g.height() > 110.0 { 5 } else { 3 };
-    let cols = (g.width() / 48.0).round().max(4.0) as usize;
-    fill(&p, region_r, INSET);
-    for i in 1..cols {
-        vline(
-            &p,
-            g.left() + g.width() * i as f32 / cols as f32,
-            g.top(),
-            g.height(),
-            rgb(0x17243a),
-        );
-    }
-    for i in 1..rows {
-        hline(
-            &p,
-            g.left(),
-            g.top() + g.height() * i as f32 / rows as f32,
-            g.width(),
-            rgb(0x1a2940),
-        );
-    }
-    if mirrored {
-        hline(&p, g.left(), g.center().y, g.width(), rgb(0x526884));
+    if pal.id.light() {
+        p.rect_filled(region_r, 5., pal.inset);
+    } else {
+        fill(&p, region_r, pal.inset);
     }
     let secs = traces[0].data.seconds;
     let scale_width = if axis {
@@ -817,14 +917,65 @@ pub(super) fn draw_graph(
             r.bottom() - 8.0,
             axis_start(secs.round() as u64, g.width()),
             mono(12.0),
-            MUTED,
+            pal.muted,
         );
-        let last = right(&p, g.right(), r.bottom() - 8.0, "Now", mono(12.0), MUTED);
+        let last = right(
+            &p,
+            g.right(),
+            r.bottom() - 8.0,
+            "Now",
+            mono(12.0),
+            pal.muted,
+        );
         g.width() - 2.0 * (first.width().max(last.width()) + 5.0)
     } else {
         0.0
     };
-    let cursor = inspect_pointer(ui, g);
+    // Keep grid lines and the mirrored baseline out of the empty-state label.
+    if traces.iter().all(|t| t.stats().count == 0) {
+        center(
+            &p,
+            g.center().x,
+            g.center().y,
+            "Waiting for data",
+            sans(12.5),
+            pal.muted,
+        );
+        return None;
+    }
+    let rows = if g.height() > 110.0 { 5 } else { 3 };
+    let cols = if matches!(pal.id, Skin::Cascade | Skin::Studio) {
+        1
+    } else {
+        (g.width() / 48.0).round().max(4.0) as usize
+    };
+    for i in 1..cols {
+        vline(
+            &p,
+            g.left() + g.width() * i as f32 / cols as f32,
+            g.top(),
+            g.height(),
+            pal.grid_x,
+        );
+    }
+    for i in 1..rows {
+        let y = g.top() + g.height() * i as f32 / rows as f32;
+        hline(&p, g.left(), y, g.width(), pal.grid_y);
+        if pal.id == Skin::Expanse {
+            for x in [g.left(), g.right() - 4.] {
+                hline(&p, x, y, 4., pal.axis);
+            }
+        }
+    }
+    if mirrored {
+        hline(&p, g.left(), g.center().y, g.width(), pal.axis);
+    }
+    let top = scale_max(traces);
+    let cursor = if inspect {
+        inspect_pointer(ui, g)
+    } else {
+        None
+    };
     let mut plots = Vec::new();
     let mut peak: Option<(&Trace, Plot)> = None;
     for (i, t) in traces.iter().enumerate() {
@@ -835,7 +986,7 @@ pub(super) fn draw_graph(
             t,
             top,
             mirrored && i == 1,
-            mirrored || i == 0,
+            TraceStyle::for_series(pal.graphs, mirrored, traces.len(), i),
         );
         if let Some(spike) = t.data.spike
             && peak.is_none_or(|(prior, _)| spike.value > prior.stats().max)
@@ -846,15 +997,7 @@ pub(super) fn draw_graph(
             plots.push(plot);
         }
     }
-    if traces.iter().all(|t| t.stats().count == 0) {
-        center(
-            &p,
-            g.center().x,
-            g.center().y,
-            "Waiting for data",
-            sans(12.5),
-            MUTED,
-        );
+    if !inspect {
         return None;
     }
     let mut reserved = Rect::NOTHING;
@@ -876,21 +1019,21 @@ pub(super) fn draw_graph(
             }
         };
         let font = mono(if g.width() < 190. { 11.0 } else { 12.0 });
-        let scale = axis.then(|| p.layout_no_wrap(label.clone(), font, MUTED));
+        let scale = axis.then(|| p.layout_no_wrap(label.clone(), font, pal.muted));
         if let Some(scale) = scale
             && scale.size().x <= scale_width
         {
             let start = pos2(g.center().x, r.bottom() - 8.) - scale.size() * 0.5;
-            p.galley(start, scale, MUTED);
+            p.galley(start, scale, pal.muted);
         } else if g.height() > 24.0 && g.width() > 60.0 {
             let max = label.strip_prefix("0–").unwrap_or(&label);
             let font = mono(10.5);
-            let galley = p.layout_no_wrap(max.to_owned(), font, MUTED);
+            let galley = p.layout_no_wrap(max.to_owned(), font, pal.muted);
             let rect = Rect::from_min_size(g.min + vec2(2., 1.), galley.size() + vec2(6., 2.));
             if rect.right() <= g.right() {
                 reserved = rect.expand(1.);
-                p.rect_filled(rect, 1., Color32::from_rgba_unmultiplied(9, 14, 26, 207));
-                p.galley(rect.min + vec2(3., 1.), galley, MUTED);
+                p.rect_filled(rect, 1., pal.base.gamma_multiply(207. / 255.));
+                p.galley(rect.min + vec2(3., 1.), galley, pal.muted);
             }
         }
     }
@@ -914,51 +1057,19 @@ pub(super) fn draw_graph(
     if marker_hit.is_some() {
         return Some(selected);
     }
-    vline(&p, pt.x, g.top(), g.height(), INK);
+    vline(&p, pt.x, g.top(), g.height(), pal.text);
     for (plot, t) in plots.iter().zip(traces) {
         if let Some(v) = selected.value(t) {
             // Mixed GPU charts put load at the interval midpoint and memory
             // at the actual sample timestamp. Mark each on its own curve.
             let pt = plot.position(&Timeline::new(t), index, v);
             if g.contains(pt) {
-                fill(&p, rect(pt.x - 3.0, pt.y - 3.0, 7.0, 7.0), INSET);
+                fill(&p, rect(pt.x - 3.0, pt.y - 3.0, 7.0, 7.0), pal.inset);
                 fill(&p, rect(pt.x - 2.0, pt.y - 2.0, 5.0, 5.0), t.color);
             }
         }
     }
     Some(selected)
-}
-
-/// Small group charts use the dashboard's stroke and fill. Break paths
-/// wherever the selected activity was absent from an observation.
-pub(super) fn group_curve(
-    p: &Painter,
-    area: Rect,
-    color: Color32,
-    points: impl Iterator<Item = Option<Pos2>>,
-) {
-    let plot = Plot {
-        area,
-        color,
-        scale: 1.,
-        previous_scale: 1.,
-        ppp: p.ctx().pixels_per_point(),
-        invert: false,
-        filled: true,
-    };
-    let mut mesh = Mesh::default();
-    let mut path = Vec::new();
-    for point in points.chain([None]) {
-        if let Some(pt) = point {
-            path.push(pt);
-        } else if !path.is_empty() {
-            plot.stroke(&mut path, &mut mesh);
-            path.clear();
-        }
-    }
-    if !mesh.vertices.is_empty() {
-        p.add(Shape::mesh(mesh));
-    }
 }
 
 #[cfg(test)]
@@ -972,10 +1083,11 @@ mod tests {
         previous_seconds: f32,
         tween: f32,
     ) -> Trace {
+        let pal = Skin::Night.palette();
         Trace {
             name: "test",
             metric,
-            color: MINT,
+            color: pal.accent,
             tween,
             scope: marker::Scope::Local,
             data: Arc::new(Series {
@@ -985,6 +1097,69 @@ mod tests {
                 ..Default::default()
             }),
         }
+    }
+
+    #[test]
+    fn theme_columns_apply_to_single_and_mirrored_plots_only() {
+        for skin in Skin::ALL {
+            let base = match skin {
+                Skin::Winamp => TraceStyle::Levels,
+                _ => TraceStyle::Area,
+            };
+            assert_eq!(
+                TraceStyle::for_series(skin.graph_style(), false, 1, 0),
+                base
+            );
+            for i in 0..2 {
+                assert_eq!(TraceStyle::for_series(skin.graph_style(), true, 2, i), base);
+            }
+            for n in [2, 3] {
+                assert_eq!(
+                    TraceStyle::for_series(skin.graph_style(), false, n, 0),
+                    TraceStyle::Area
+                );
+                for i in 1..n {
+                    assert_eq!(
+                        TraceStyle::for_series(skin.graph_style(), false, n, i),
+                        TraceStyle::Line
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn both_halves_of_a_split_peak_select_the_same_reading_without_crossing_gaps() {
+        let plot = Plot {
+            bright: Skin::Winamp.palette().bright,
+            area: rect(0., 0., 114., 85.), // 20 columns of 12 seconds each
+            scale: 100.,
+            previous_scale: 100.,
+            ppp: 2.,
+            invert: false,
+            style: TraceStyle::Levels,
+            color: Skin::Winamp.palette().accent,
+        };
+        let mut points: Vec<_> = (0..=480)
+            .rev()
+            .map(|i| (i as f32 * 0.5, Some(10.)))
+            .collect();
+        let spike = 480 - 24;
+        points[spike] = (11.75, Some(88.)); // covers 11.75 to 12.50 seconds ago
+        let mut trace = test_trace(Metric::Cpu, points, 240., 240., 1.);
+        let cursor = |age| {
+            pos2(
+                x_pos(plot.area, age, 240.),
+                ordinate(plot.area, 88., 100., false),
+            )
+        };
+        for age in [5., 21.] {
+            assert_eq!(plot.hit(&trace, cursor(age)).unwrap().0, spike);
+        }
+        assert_ne!(plot.hit(&trace, cursor(25.)).unwrap().0, spike);
+        Arc::get_mut(&mut trace.data).unwrap().points[480 - 32].1 = None;
+        assert_ne!(plot.hit(&trace, cursor(21.)).unwrap().0, spike);
+        assert!(plot.hit(&trace, cursor(16.25)).is_none());
     }
 
     #[test]
@@ -1010,6 +1185,7 @@ mod tests {
 
     #[test]
     fn scrolling_prefix_and_rebuilt_curve_agree_at_the_join() {
+        let pal = Skin::Night.palette();
         let area = rect(18., 20., 354., 74.);
         for metric in [Metric::Memory, Metric::Upload] {
             let points = (0..=120)
@@ -1028,13 +1204,14 @@ mod tests {
                     assert!(x_pos(area, time.age(first + 2), time.seconds) < seam - 4.);
                     assert!(x_pos(area, time.age(117), time.seconds) > seam + 4.);
                     let plot = Plot {
+                        bright: Skin::Night.palette().bright,
                         area,
                         scale: 120.,
                         previous_scale: 120.,
                         ppp,
                         invert: false,
-                        filled: true,
-                        color: MINT,
+                        style: TraceStyle::Area,
+                        color: pal.accent,
                     };
                     let drift = (area.width() - 4.) * time.shift / time.seconds;
                     for (i, &(_, value)) in
@@ -1055,6 +1232,7 @@ mod tests {
 
     #[test]
     fn a_missed_reading_near_the_animation_join_keeps_both_endpoints() {
+        let pal = Skin::Night.palette();
         let area = rect(0., 0., 404., 78.);
         let points = (0..=60).rev().map(|i| (i as f32, Some(23.))).collect();
         let mut t = test_trace(Metric::Memory, points, 60., 60., 0.5);
@@ -1064,13 +1242,14 @@ mod tests {
             p.1 = None;
         }
         let plot = Plot {
+            bright: Skin::Night.palette().bright,
             area,
             scale: 50.,
             previous_scale: 50.,
             ppp: 1.,
             invert: false,
-            filled: true,
-            color: BLUE,
+            style: TraceStyle::Area,
+            color: pal.memory,
         };
         for tween in [0., 0.4, 0.9, 1.] {
             t.tween = tween;
@@ -1083,15 +1262,17 @@ mod tests {
 
     #[test]
     fn missing_endpoints_dont_gain_a_current_marker_or_a_stale_reading() {
+        let pal = Skin::Night.palette();
         let area = rect(0., 0., 304., 68.);
         let plot = Plot {
+            bright: Skin::Night.palette().bright,
             area,
             scale: 100.,
             previous_scale: 100.,
             ppp: 1.,
             invert: false,
-            filled: true,
-            color: GOLD,
+            style: TraceStyle::Area,
+            color: pal.warning,
         };
         let t = test_trace(
             Metric::CpuPower,
@@ -1109,7 +1290,7 @@ mod tests {
         let mesh = plot.mesh(&t, 0);
         assert!(covers_x(&mesh, 150.));
         assert!(!covers_x(&mesh, 5.) && !covers_x(&mesh, 295.));
-        assert!(mesh.vertices.iter().all(|v| v.color != BRIGHT));
+        assert!(mesh.vertices.iter().all(|v| v.color != pal.bright));
         assert_eq!(Timeline::new(&t).nearest(0., 0.1), None);
     }
 
@@ -1169,6 +1350,7 @@ mod tests {
 
     #[test]
     fn chart_joins_measured_points_over_pauses_and_delays_without_fake_hits() {
+        let pal = Skin::Night.palette();
         let area = rect(0., 0., 504., 85.);
         for metric in [
             Metric::Cpu,
@@ -1200,13 +1382,14 @@ mod tests {
                 1.,
             );
             let plot = Plot {
+                bright: Skin::Night.palette().bright,
                 area,
                 scale: 50.,
                 previous_scale: 50.,
                 ppp: 1.5,
                 invert: matches!(metric, Metric::Upload | Metric::Write),
-                filled: true,
-                color: MINT,
+                style: TraceStyle::Area,
+                color: pal.accent,
             };
             let mesh = plot.mesh(&trace, 0);
             assert!(mesh.is_valid());
@@ -1252,6 +1435,7 @@ mod tests {
 
     #[test]
     fn jitter_at_rollover_does_not_leave_a_hole_in_the_previous_frame() {
+        let pal = Skin::Night.palette();
         use crate::telemetry::Sample;
         use std::time::{Duration, Instant};
         for window in [30, 900, 1800, 3600] {
@@ -1265,10 +1449,10 @@ mod tests {
                 history.push(at + Duration::from_millis(i * 5_002), &sample);
             }
             let previous = [Metric::Memory, Metric::Cpu]
-                .map(|metric| Trace::new(&history, window, "test", metric, MINT, 1.0));
+                .map(|metric| Trace::new(&history, window, "test", metric, pal.accent, 1.0));
             history.push(at + Duration::from_millis((last + 1) * 5_002), &sample);
             for old in previous {
-                let new = Trace::new(&history, window, "test", old.metric, MINT, 0.0);
+                let new = Trace::new(&history, window, "test", old.metric, pal.accent, 0.0);
                 let a = Timeline::new(&old);
                 let b = Timeline::new(&new);
                 assert_eq!(new.stats().count, last as usize);
@@ -1358,18 +1542,20 @@ mod tests {
 
     #[test]
     fn dense_chart_bridges_missing_data_but_hover_only_reaches_measured_points() {
+        let pal = Skin::Night.palette();
         for seconds in [1800, 3600] {
             let n = seconds * 2;
             let points = (0..=n).map(|i| ((n - i) as f32 * 0.5, Some(10.))).collect();
             let mut trace = test_trace(Metric::Memory, points, seconds as f32, seconds as f32, 1.);
             let plot = Plot {
+                bright: Skin::Night.palette().bright,
                 area: rect(0., 0., 304., 96.),
                 scale: 100.,
                 previous_scale: 100.,
                 ppp: 1.5,
                 invert: false,
-                filled: true,
-                color: MINT,
+                style: TraceStyle::Area,
+                color: pal.accent,
             };
             let spike = n / 2 + 3;
             Arc::get_mut(&mut trace.data).unwrap().points[spike].1 = Some(98.);
