@@ -196,7 +196,9 @@ fn parse(text: &str) -> Option<Request> {
         Topic::Apps
     } else if has(&["away", "happened", "history", "report"])
         || window.is_some()
-            && (has(&["recap", "load", "cpu", "summary", "swarm"]) || lower == "last hour")
+            && (has(&[
+                "recap", "briefing", "replay", "load", "cpu", "summary", "swarm", "status",
+            ]) || lower == "last hour")
     {
         Topic::Recap
     } else {
@@ -450,7 +452,7 @@ impl Lookup {
                 "No current match among sampled CPU leaders. The app may still be running.".into()
             }
             None => {
-                self.text = "No live leaders. Keep Swarm visible beside Byte in a wider window and resume sampling, or ask for saved samples with “CPU for Python 1h”.".into();
+                self.text = "No live leaders. Keep Swarm visible beside the guide in a wider window and resume sampling, or ask for saved samples with “CPU for Python 1h”.".into();
                 return;
             }
         };
@@ -484,7 +486,7 @@ impl Lookup {
         let (tx, rx) = mpsc::channel();
         let wake = ctx.clone();
         match std::thread::Builder::new()
-            .name("Byte history".into())
+            .name("Guide history".into())
             .spawn(move || {
                 let _ = tx.send(read(request));
                 wake.request_repaint();
@@ -563,6 +565,10 @@ mod tests {
             ("What happened while I was away?", Topic::Recap, 60),
             ("Last hour", Topic::Recap, 60),
             ("recap 30m", Topic::Recap, 30),
+            ("briefing 15m", Topic::Recap, 15),
+            ("replay 1h", Topic::Recap, 60),
+            ("summary 30m", Topic::Recap, 30),
+            ("status 15m", Topic::Recap, 15),
             ("Which machine is unexpectedly busy?", Topic::CpuJump, 60),
             ("CPU jumps", Topic::CpuJump, 60),
             ("CPU spikes", Topic::CpuJump, 60),
@@ -638,6 +644,7 @@ mod tests {
         }
         for prompt in [
             "recap",
+            "status",
             "headroom",
             "changes",
             "temperature 30m",

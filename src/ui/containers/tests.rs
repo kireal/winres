@@ -192,7 +192,7 @@ fn compact_and_expanded_layouts_keep_all_resource_headers() {
 #[test]
 fn headless_view_renders_empty_loading_filtered_and_scrolling_states() {
     let ctx = Context::default();
-    configure(&ctx);
+    crate::ui::Skin::Night.install(&ctx);
     let mut view = View::default();
     for size in [vec2(913., 175.), vec2(1520., 480.), vec2(3840., 2080.)] {
         let draw = |v: &mut View, paused: bool, loading: bool| {

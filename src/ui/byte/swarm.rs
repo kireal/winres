@@ -40,7 +40,9 @@ impl Question {
             Self::Io
         } else if has(&["hosts", "contributors", "missing", "coverage", "connected"]) {
             Self::Coverage
-        } else if has(&["recap", "summary", "swarm", "status"]) {
+        } else if has(&[
+            "recap", "briefing", "replay", "summary", "swarm", "status", "overview",
+        ]) {
             Self::Recap
         } else {
             Self::Help
@@ -165,16 +167,30 @@ impl State {
         }
         text
     }
-    fn cpu(&self) -> String {
+    fn cpu(&self, guide: Persona) -> String {
         let s = &self.snapshot;
         let Some((cpu, capacity)) = s.totals.reading.cpu.zip(s.totals.reading.capacity) else {
             return "Swarm CPU needs fresh readings with known logical CPU capacity. Missing hosts are not idle.".into();
         };
-        let mut text = format!(
-            "Swarm CPU is at {cpu:.1}% with {:.1} of {} logical CPUs free.",
-            capacity * (1. - cpu / 100.),
-            fmt::cores(capacity)
-        );
+        let free = capacity * (1. - cpu / 100.);
+        let total = fmt::cores(capacity);
+        let mut text = match guide {
+            Persona::Byte => {
+                format!("Swarm CPU is at {cpu:.1}% with {free:.1} of {total} logical CPUs free.")
+            }
+            Persona::Vega => format!(
+                "Swarm CPU load {cpu:.1}%. Available capacity · {free:.1} of {total} logical CPUs."
+            ),
+            Persona::Riff => format!(
+                "The Swarm CPU meter reads {cpu:.1}%. That leaves {free:.1} of {total} logical CPUs free."
+            ),
+            Persona::Skye => format!(
+                "I see {free:.1} of {total} logical CPUs free across Swarm. CPU use is {cpu:.1}%."
+            ),
+            Persona::Quill => format!(
+                "Across Swarm, CPU use is {cpu:.1}%. That leaves {free:.1} of {total} logical CPUs free."
+            ),
+        };
         let included = s.totals.coverage.cpu.count_ones();
         if included < s.expected as u32 {
             text.push_str(&format!(
@@ -251,7 +267,7 @@ impl State {
         )
     }
     // Values fit one row. Longer descriptions stay in the bubble and hover.
-    fn readings(&self) -> [(&'static str, Glyph, Color32, Question, String); 5] {
+    fn readings(&self, pal: &Palette) -> [(&'static str, Glyph, Color32, Question, String); 5] {
         let s = &self.snapshot;
         let r = s.totals.reading;
         let cpu = r.cpu.zip(r.capacity).map(|(used, total)| {
@@ -279,40 +295,40 @@ impl State {
             (
                 "CPU",
                 Glyph::Cpu,
-                MINT,
+                pal.accent,
                 Question::Cpu,
                 cpu.unwrap_or_else(|| fmt::DASH.into()),
             ),
             (
                 "RAM",
                 Glyph::Ram,
-                BLUE,
+                pal.memory,
                 Question::Memory,
                 memory.unwrap_or_else(|| fmt::DASH.into()),
             ),
             (
                 "Disk",
                 Glyph::Drive,
-                CORAL,
+                pal.danger,
                 Question::Io,
                 rates(r.disk, "R", "W"),
             ),
             (
                 "Net",
                 Glyph::Network,
-                CYAN,
+                pal.network,
                 Question::Io,
                 rates(r.network, "↓", "↑"),
             ),
-            ("Top", Glyph::Task, VIOLET, Question::Apps, process),
+            ("Top", Glyph::Task, pal.secondary, Question::Apps, process),
         ]
     }
-    pub(super) fn answer(&self, q: Question) -> Speech {
+    pub(super) fn answer(&self, guide: Persona, q: Question) -> Speech {
         let s = &self.snapshot;
         let text = match q {
             Question::Recap if s.totals.coverage.active == 0 => "Waiting for fresh Swarm readings. Unmeasured, disconnected and delayed hosts are not idle.".into(),
             Question::Recap => {
-                let mut recap = self.cpu();
+                let mut recap = self.cpu(guide);
                 if let Some([used, total]) = s.totals.reading.memory.filter(|v| v[1] > 0)
                     && s.totals.coverage.memory == s.totals.coverage.cpu
                 {
@@ -320,14 +336,14 @@ impl State {
                 }
                 recap
             },
-            Question::Cpu => self.cpu(),
+            Question::Cpu => self.cpu(guide),
             Question::Memory => self.memory(),
             Question::Io => self.io(),
             Question::Apps => match &s.process {
                 Some(lead) => format!("Top share of Swarm CPU · {lead}. Samples cover {}/{} Swarm hosts. A ranking alone cannot explain a spike.", s.process_hosts, s.expected),
                 None if s.revision.2 => "Process names are hidden in this private capture.".into(),
                 None if s.revision.1 => "Resume sampling for the top process.".into(),
-                None => "Host load alone cannot identify an app. For live leaders, keep Swarm visible beside Byte in a wider window. For saved samples, try “apps 1h”.".into(),
+                None => "Host load alone cannot identify an app. For live leaders, keep Swarm visible beside the guide in a wider window. For saved samples, try “apps 1h”.".into(),
             },
             Question::Change => self.change.clone(),
             Question::Coverage => self.coverage(),
@@ -341,8 +357,9 @@ impl State {
             pose: usize::from(s.totals.reading.cpu.is_some_and(|v| v >= 80.)) * 2,
         }
     }
-    pub(super) fn auto(&self, next: usize) -> Speech {
+    pub(super) fn auto(&self, guide: Persona, next: usize) -> Speech {
         self.answer(
+            guide,
             [
                 Question::Recap,
                 Question::Memory,
@@ -417,6 +434,7 @@ impl Byte {
         tight: bool,
         paused: bool,
     ) {
+        let pal = palette(ui.ctx());
         let h = if tight { 24. } else { 30. };
         let width = (r.width() + 5.) / 3.;
         let cell = |i: usize, y| rect(r.left() + i as f32 * width, y, width - 5., h);
@@ -439,7 +457,14 @@ impl Byte {
         let partial = n < s.expected as u32;
         let header = rect(r.left(), y, r.width(), if tight { 31. } else { 44. });
         let title = if paused { "AT PAUSE" } else { "LIVE READINGS" };
-        left(p, r.left(), header.center().y, title, pixel(20.), BRIGHT);
+        left(
+            p,
+            r.left(),
+            header.center().y,
+            title,
+            pal.display(20.),
+            pal.bright,
+        );
         let unit = if s.expected == 1 { "host" } else { "hosts" };
         right(
             p,
@@ -447,7 +472,7 @@ impl Byte {
             header.center().y,
             format!("{n}/{} {unit}", s.expected),
             mono(12.),
-            if partial { GOLD } else { MUTED },
+            if partial { pal.warning } else { pal.muted },
         );
         let info = ui.interact(
             header,
@@ -463,7 +488,7 @@ impl Byte {
         }
 
         let mut picked = None;
-        let readings = state.readings();
+        let readings = state.readings(&pal);
         let row_h = ((r.bottom() - header.bottom()) / readings.len() as f32).min(56.);
         for (i, (label, icon, color, q, value)) in readings.into_iter().enumerate() {
             let row = rect(
@@ -475,9 +500,9 @@ impl Byte {
             let response = click(ui, row, ("swarm-byte-resource", i));
             let hot = response.hovered() || response.has_focus();
             if hot {
-                fill(p, row, RAISED);
+                fill(p, row, pal.raised);
             }
-            hline(p, row.left(), row.top(), row.width(), LINE);
+            hline(p, row.left(), row.top(), row.width(), pal.line);
             let y = row.center().y;
             icon.paint(p, pos2(row.left() + 9., y), 16., color);
             left(p, row.left() + 23., y, label, sans(12.5), color);
@@ -489,20 +514,20 @@ impl Byte {
                 value_rect,
                 &value,
                 sans(12.),
-                if hot { BRIGHT } else { INK },
+                if hot { pal.bright } else { pal.text },
                 true,
             );
             Glyph::ArrowRight.paint(
                 p,
                 pos2(row.right() - 5., y),
                 10.,
-                if hot { color } else { DIM },
+                if hot { color } else { pal.dim },
             );
             if response.clicked() {
                 picked = Some(q);
             }
             if response.hovered() {
-                response.on_hover_text(state.answer(q).text);
+                response.on_hover_text(state.answer(self.guide.voice(), q).text);
             }
         }
         if let Some(q) = picked {
@@ -561,19 +586,19 @@ mod tests {
     #[test]
     fn cpu_uses_capacity_totals_and_reports_missing_hosts_without_calling_them_idle() {
         let state = state(Instant::now());
-        let cpu = state.answer(Question::Cpu).text;
+        let cpu = state.answer(Persona::Byte, Question::Cpu).text;
         assert!(cpu.contains("20.0%") && cpu.contains("8.0 of 10 logical CPUs free"));
         assert!(cpu.contains("Build is busiest at 90.0%"));
-        let coverage = state.answer(Question::Coverage).text;
+        let coverage = state.answer(Persona::Byte, Question::Coverage).text;
         assert!(coverage.contains("2/3") && coverage.contains("CPU 2 · RAM 1"));
         assert!(
             coverage.contains("1 overlapping") && coverage.contains("Missing hosts are not idle")
         );
-        let memory = state.answer(Question::Memory).text;
+        let memory = state.answer(Persona::Byte, Question::Memory).text;
         assert!(memory.contains("occupancy alone does not measure memory pressure"));
         assert!(
             state
-                .answer(Question::Apps)
+                .answer(Persona::Byte, Question::Apps)
                 .text
                 .contains("cannot identify an app")
         );
@@ -582,38 +607,45 @@ mod tests {
     #[test]
     fn dock_keeps_rates_and_capacity_visible_and_retains_detail_in_answers() {
         let mut state = state(Instant::now());
-        let values = state.readings().map(|r| r.4);
+        let values = state.readings(Skin::Night.palette()).map(|r| r.4);
         assert_eq!(values[0], "8.0 of 10 free");
         assert_eq!(values[1], "12.0 GiB available");
         assert_eq!(values[2], fmt::DASH);
         assert_eq!(values[3], fmt::DASH);
         state.snapshot.totals.reading.disk = Some([1 << 20, 3 << 20]);
-        assert_eq!(state.readings()[2].4, "R 1.0 MiB/s · W 3.0 MiB/s");
+        assert_eq!(
+            state.readings(Skin::Night.palette())[2].4,
+            "R 1.0 MiB/s · W 3.0 MiB/s"
+        );
         assert!(
             state
-                .answer(Question::Io)
+                .answer(Persona::Byte, Question::Io)
                 .text
                 .contains("Internal transfers")
         );
         let lead = "9.1% · Compile on Build";
         state.snapshot.process = Some(lead.into());
         state.snapshot.process_hosts = 1;
-        assert_eq!(state.readings()[4].4, lead);
+        assert_eq!(state.readings(Skin::Night.palette())[4].4, lead);
         assert!(
             state
-                .answer(Question::Apps)
+                .answer(Persona::Byte, Question::Apps)
                 .text
                 .contains("1/3 Swarm hosts")
         );
         state.snapshot.totals.reading = Reading::default();
-        assert_eq!(state.readings()[0].4, fmt::DASH);
-        assert_eq!(state.readings()[1].4, fmt::DASH);
+        assert_eq!(state.readings(Skin::Night.palette())[0].4, fmt::DASH);
+        assert_eq!(state.readings(Skin::Night.palette())[1].4, fmt::DASH);
         state.snapshot.process = None;
         state.snapshot.revision.2 = true;
-        assert!(state.readings()[4].4.contains("privacy"));
+        assert!(
+            state.readings(Skin::Night.palette())[4]
+                .4
+                .contains("privacy")
+        );
         state.snapshot.revision.2 = false;
         state.snapshot.revision.1 = true;
-        assert_eq!(state.readings()[4].4, "Paused");
+        assert_eq!(state.readings(Skin::Night.palette())[4].4, "Paused");
     }
 
     #[test]
@@ -630,7 +662,7 @@ mod tests {
         );
         assert!(
             state
-                .answer(Question::Change)
+                .answer(Persona::Byte, Question::Change)
                 .text
                 .contains("rose 20 points over 10s")
         );
@@ -639,7 +671,7 @@ mod tests {
         state.update(next);
         assert!(
             state
-                .answer(Question::Change)
+                .answer(Persona::Byte, Question::Change)
                 .text
                 .contains("fresh comparison")
         );
@@ -648,12 +680,17 @@ mod tests {
         state.update(next);
         assert!(
             state
-                .answer(Question::Change)
+                .answer(Persona::Byte, Question::Change)
                 .text
                 .contains("coverage changed")
         );
         state.update(snapshot(start + Duration::from_secs(40), 10., 6));
-        assert!(!state.answer(Question::Change).text.contains("fell"));
+        assert!(
+            !state
+                .answer(Persona::Byte, Question::Change)
+                .text
+                .contains("fell")
+        );
     }
 
     #[test]
@@ -670,7 +707,7 @@ mod tests {
             assert_eq!(state.update(next), 0.);
             assert!(
                 state
-                    .answer(Question::Change)
+                    .answer(Persona::Byte, Question::Change)
                     .text
                     .contains("fresh comparison")
             );
@@ -700,17 +737,22 @@ mod tests {
         state.update(snapshot(start + Duration::from_secs(10), 22., 3));
         assert!(
             state
-                .answer(Question::Change)
+                .answer(Persona::Byte, Question::Change)
                 .text
                 .contains("is within 5 points")
         );
-        assert!(!state.answer(Question::Change).text.contains("stayed"));
+        assert!(
+            !state
+                .answer(Persona::Byte, Question::Change)
+                .text
+                .contains("stayed")
+        );
     }
 
     #[test]
     fn history_choices_fit_compact_and_regular_swarm_panels() {
         let ctx = Context::default();
-        configure(&ctx);
+        crate::ui::Skin::Night.install(&ctx);
         let mut byte = Byte::new(&ctx, true, 900);
         byte.swarm = Some(state(Instant::now()));
         byte.archive_enabled = true;

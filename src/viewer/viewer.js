@@ -79,8 +79,11 @@
     active = request;
     const timeout = setTimeout(() => request.abort(), 8000);
     try {
+      const headers = {"X-WinRes-Key": key};
+      const revision = document.documentElement.dataset.revision;
+      if (!mirror && revision) headers["X-WinRes-Theme"] = revision;
       const response = await fetch(mirror ? "/frame" : "/inspect", {
-        headers: {"X-WinRes-Key": key}, signal: request.signal,
+        headers, signal: request.signal,
         cache: "no-store", mode: "same-origin", redirect: "error"
       });
       if (active !== request) return;

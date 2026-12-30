@@ -36,9 +36,42 @@ struct State {
 pub(super) struct Body {
     pub raw: Vec<u8>,
     encoded: OnceLock<Option<Vec<u8>>>,
+    theme: Option<Arc<Design>>,
+    themed: OnceLock<Box<Body>>,
 }
 
 impl Body {
+    fn new(raw: Vec<u8>, theme: Option<Arc<Design>>) -> Self {
+        Self {
+            raw,
+            theme,
+            encoded: OnceLock::new(),
+            themed: OnceLock::new(),
+        }
+    }
+
+    // Attach the bounded, re-encoded art only when the authenticated browser
+    // lacks this revision. Keep the hot path free of PNG work and JSON copies.
+    pub fn for_client(&self, revision: Option<&str>) -> &Self {
+        let Some(theme) = &self.theme else {
+            return self;
+        };
+        if theme.local_revision().as_deref() == revision {
+            return self;
+        }
+        let Some(prefix) = self.raw.strip_suffix(b"}") else {
+            return self;
+        };
+        self.themed.get_or_init(|| {
+            let mut raw = prefix.to_vec();
+            raw.extend_from_slice(br#","appearance":"#);
+            serde_json::to_writer(&mut raw, &theme.viewer_appearance())
+                .expect("serializable theme");
+            raw.push(b'}');
+            Box::new(Self::new(raw, None))
+        })
+    }
+
     pub fn gzip(&self) -> Option<&[u8]> {
         if self.raw.len() < 4096 {
             return None;
@@ -152,10 +185,16 @@ impl Feed {
 
     // The interactive dashboard is a bounded copy of already measured
     // values. No work on idle frames, and no GPU readback when inspecting.
-    pub fn provide(&self, build: impl FnOnce() -> Option<Vec<u8>>) {
+    pub fn provide(&self, build: impl FnOnce() -> Option<(Vec<u8>, Arc<Design>)>) {
         let serial = self.requested.swap(0, Ordering::AcqRel);
         if serial != 0 && self.in_flight(serial) {
-            self.finish(serial, build());
+            self.finish(
+                serial,
+                build().map(|(raw, theme)| {
+                    let local = matches!(theme.key, crate::ui::ThemeKey::Local(_));
+                    Body::new(raw, local.then_some(theme))
+                }),
+            );
         }
     }
 
@@ -186,15 +225,10 @@ impl Feed {
         s.serial == serial && s.pending && s.started.is_some_and(|t| t.elapsed() < WAIT)
     }
 
-    fn finish(&self, serial: u64, data: Option<Vec<u8>>) {
+    fn finish(&self, serial: u64, data: Option<Body>) {
         let mut s = self.state.lock().unwrap();
         if s.serial == serial {
-            s.body = data.map(|raw| {
-                Arc::new(Body {
-                    raw,
-                    encoded: OnceLock::new(),
-                })
-            });
+            s.body = data.map(Arc::new);
             s.pending = false;
             self.ready.notify_all();
         }
@@ -204,7 +238,10 @@ impl Feed {
         let mut job = jobs.recv().ok();
         while let Some((serial, image)) = job {
             if self.in_flight(serial) {
-                self.finish(serial, frame::encode(&image));
+                self.finish(
+                    serial,
+                    frame::encode(&image).map(|bytes| Body::new(bytes, None)),
+                );
             }
             drop(image);
             // Let the last PNG go after a quiet interval. From then on,
@@ -252,7 +289,7 @@ mod tests {
         feed.state.lock().unwrap().started = Some(Instant::now() - RETRY);
         let third = request();
         wait_for(4);
-        feed.finish(4, Some(vec![1, 2, 3]));
+        feed.finish(4, Some(Body::new(vec![1, 2, 3], None)));
         assert!(matches!(third.join().unwrap(), Reply::Bytes(..)));
     }
 }

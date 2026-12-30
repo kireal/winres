@@ -1,0 +1,159 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "WinRes theme pack",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "id",
+    "name",
+    "base"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 32,
+      "pattern": "^[a-z][a-z0-9-]{0,31}$"
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 32,
+      "pattern": "^(?!\\s)(?!.*\\s$)[^\\u0000-\\u001f\\u007f-\\u009f\\u2028-\\u202e\\u2066-\\u2069]+$"
+    },
+    "base": {
+      "enum": [
+        "night",
+        "expanse",
+        "winamp",
+        "cascade",
+        "studio"
+      ]
+    },
+    "graphs": {
+      "enum": [
+        "curve",
+        "levels"
+      ]
+    },
+    "header": {
+      "$ref": "#/$defs/png"
+    },
+    "mark": {
+      "$ref": "#/$defs/png"
+    },
+    "guide": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 8,
+          "pattern": "^(?!\\s)(?!.*\\s$)[^\\u0000-\\u001f\\u007f-\\u009f\\u2028-\\u202e\\u2066-\\u2069]+$",
+          "not": {
+            "pattern": "[:,]"
+          }
+        },
+        "role": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 24,
+          "pattern": "^(?!\\s)(?!.*\\s$)[^\\u0000-\\u001f\\u007f-\\u009f\\u2028-\\u202e\\u2066-\\u2069]+$"
+        },
+        "voice": {
+          "enum": [
+            "byte",
+            "vega",
+            "riff",
+            "skye",
+            "quill"
+          ]
+        },
+        "greeting": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "pattern": "^(?!\\s)(?!.*\\s$)[^\\u0000-\\u001f\\u007f-\\u009f\\u2028-\\u202e\\u2066-\\u2069]+$"
+        },
+        "waiting": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "pattern": "^(?!\\s)(?!.*\\s$)[^\\u0000-\\u001f\\u007f-\\u009f\\u2028-\\u202e\\u2066-\\u2069]+$"
+        },
+        "portrait": {
+          "$ref": "#/$defs/png"
+        },
+        "frames": {
+          "enum": [
+            1,
+            5
+          ]
+        }
+      },
+      "dependentRequired": {
+        "frames": [
+          "portrait"
+        ]
+      }
+    },
+    "colors": {
+      "type": "object",
+      "propertyNames": {
+        "enum": [
+          "base",
+          "header",
+          "panel",
+          "raised",
+          "inset",
+          "edge",
+          "readout_edge",
+          "line",
+          "bright",
+          "text",
+          "muted",
+          "dim",
+          "accent",
+          "secondary",
+          "memory",
+          "warning",
+          "network",
+          "danger",
+          "upload",
+          "positive",
+          "grid_x",
+          "grid_y",
+          "axis",
+          "stripe",
+          "hover",
+          "selected",
+          "active_bg",
+          "active_edge",
+          "alt_bg",
+          "alt_edge",
+          "bubble_bg",
+          "bubble_edge",
+          "readout",
+          "selection"
+        ]
+      },
+      "additionalProperties": {
+        "type": "string",
+        "pattern": "^#[0-9a-fA-F]{6}$"
+      }
+    }
+  },
+  "$defs": {
+    "png": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 96,
+      "pattern": "^[A-Za-z0-9_-][A-Za-z0-9_.-]*\\.png$"
+    }
+  }
+}

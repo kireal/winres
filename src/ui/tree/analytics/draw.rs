@@ -9,11 +9,12 @@ enum Action {
 }
 
 fn headings(ui: &Ui, area: Rect, card: bool, order: &mut Order) -> Rect {
+    let pal = palette(ui.ctx());
     let p = ui.painter().clone();
     let h = if card { 25. } else { 34. };
     let header = area.with_max_y(area.top() + h);
     if !card {
-        fill(&p, header, INSET);
+        fill(&p, header, pal.inset);
     }
     let cols = columns(header.with_max_x(header.right() - 8.), card);
     for (name, i, sort) in [
@@ -27,7 +28,7 @@ fn headings(ui: &Ui, area: Rect, card: bool, order: &mut Order) -> Rect {
             continue;
         }
         let mut cell = cols[i];
-        let mut ink = MUTED;
+        let mut ink = pal.muted;
         if let Some(sort) = sort {
             let res = click(ui, cell, ("task-sort", i));
             let help = match sort {
@@ -38,13 +39,13 @@ fn headings(ui: &Ui, area: Rect, card: bool, order: &mut Order) -> Rect {
                 Order::Name => "Sort by task name",
             };
             if res.hovered() {
-                ink = BRIGHT;
+                ink = pal.bright;
             }
             if res.on_hover_text(help).clicked() {
                 *order = sort;
             }
             if *order == sort {
-                ink = MINT;
+                ink = pal.accent;
                 let x = if i == 0 {
                     cell.left() + 40.
                 } else {
@@ -83,18 +84,19 @@ impl TaskRow {
         machine: usize,
         machines: &[Machine],
     ) -> Cost {
+        let pal = palette(p.ctx());
         let y = r.center().y;
         let cost = self.cost.hosts[&machine];
         let x = cells[0].left() + 10.;
-        vline(p, x, r.top(), r.height(), EDGE);
-        hline(p, x, y, 11., EDGE);
-        Glyph::Computer.paint(p, pos2(x + 24., y), 16., VIOLET);
+        vline(p, x, r.top(), r.height(), pal.edge);
+        hline(p, x, y, 11., pal.edge);
+        Glyph::Computer.paint(p, pos2(x + 24., y), 16., pal.secondary);
         fit(
             p,
             r.with_min_x(x + 40.).with_max_x(cells[2].left() - 12.),
             &machines[machine].title,
             sans(13.5),
-            INK,
+            pal.text,
             false,
         );
         if cost.cpu_count > 0 && self.cost.totals.cpu > 0. {
@@ -105,14 +107,14 @@ impl TaskRow {
                 cells[2].translate(vec2(0., -6.)),
                 &text,
                 sans(12.),
-                MUTED,
+                pal.muted,
                 false,
             );
             segmented(
                 p,
                 rect(cells[2].left(), y + 7., cells[2].width().min(155.), 4.),
                 pct,
-                MINT,
+                pal.accent,
                 5.,
             );
         }
@@ -129,6 +131,7 @@ impl TaskRow {
         card: bool,
         open: bool,
     ) -> Action {
+        let pal = palette(ui.ctx());
         let p = ui.painter().clone();
         let y = r.center().y;
         let res = click(ui, r, ("assignment", &self.id));
@@ -136,26 +139,35 @@ impl TaskRow {
             fill(
                 &p,
                 r,
-                blend(PANEL, CYAN, if res.hovered() { 0.13 } else { 0.08 }),
+                blend(
+                    pal.panel,
+                    pal.network,
+                    if res.hovered() { 0.13 } else { 0.08 },
+                ),
             );
         }
         let x = cells[0].left();
         let icon = if open { Glyph::Down } else { Glyph::ArrowRight };
-        icon.paint(&p, pos2(x + 6., if card { y - 8. } else { y }), 11., CYAN);
+        icon.paint(
+            &p,
+            pos2(x + 6., if card { y - 8. } else { y }),
+            11.,
+            pal.network,
+        );
         let mut name = cells[0].with_min_x(x + 20.);
         let grouped = format!("{} commands", self.commands.len());
         let (evidence, tint) = if self.commands.len() > 1 {
-            (grouped.as_str(), GOLD)
+            (grouped.as_str(), pal.warning)
         } else if self.cost.label.is_some() {
-            ("Reported", CYAN)
+            ("Reported", pal.network)
         } else if self.cost.shared {
-            ("Shared", MUTED)
+            ("Shared", pal.muted)
         } else if self.cost.background {
-            ("Unassigned", MUTED)
+            ("Unassigned", pal.muted)
         } else if self.cost.activity() == Work::Unknown {
-            ("Unknown purpose", MUTED)
+            ("Unknown purpose", pal.muted)
         } else {
-            ("Inferred", GOLD)
+            ("Inferred", pal.warning)
         };
         if card {
             name = name.translate(vec2(0., -9.));
@@ -165,7 +177,7 @@ impl TaskRow {
                 let badge = right(&p, second.right() - 4., y + 10., evidence, sans(11.5), tint);
                 second.set_right(badge.left() - 8.);
             }
-            fit(&p, second, &info, sans(12.), VIOLET, false);
+            fit(&p, second, &info, sans(12.), pal.secondary, false);
         } else {
             if self.cost.label.is_some() && name.width() > 230. {
                 name.set_right(activity::tag(&p, name.right(), y, self.cost.activity()));
@@ -185,7 +197,7 @@ impl TaskRow {
                 cells[1].translate(vec2(0., dy)),
                 &self.agent,
                 sans(14.),
-                VIOLET,
+                pal.secondary,
                 false,
             );
             if !self.session.is_empty() {
@@ -194,11 +206,11 @@ impl TaskRow {
                     cells[1].translate(vec2(0., 10.)),
                     &self.session,
                     mono(11.),
-                    MUTED,
+                    pal.muted,
                     false,
                 );
             }
-            fit(&p, cells[2], &self.location, sans(13.5), INK, false);
+            fit(&p, cells[2], &self.location, sans(13.5), pal.text, false);
             if open
                 && let Some(run) = &self.run
                 && swarm::pill(
@@ -206,7 +218,7 @@ impl TaskRow {
                     cells[5].shrink2(vec2(0., 11.)),
                     "Run tree",
                     Glyph::Tree,
-                    CYAN,
+                    pal.network,
                     "Open the contributing launchers’ process trees",
                 )
             {
@@ -218,7 +230,7 @@ impl TaskRow {
             name,
             &self.title,
             sans(if card { 13.5 } else { 14.5 }),
-            BRIGHT,
+            pal.bright,
             false,
         );
         let res = res.on_hover_ui(|ui| {
@@ -270,6 +282,7 @@ impl View {
         order: &mut Order,
         reset: Option<f32>,
     ) -> (Option<groups::Runs>, f32) {
+        let pal = palette(ui.ctx());
         let p = ui.painter().clone();
         let compact = area.height() < 216.;
         let mut area = area;
@@ -315,14 +328,14 @@ impl View {
                     "No matching active tasks"
                 },
                 sans(14.),
-                MUTED,
+                pal.muted,
             );
             return (None, 0.);
         }
         if card && body.height() >= 155. {
             let footer = body.with_min_y(body.bottom() - 26.);
             body.set_bottom(footer.top());
-            hline(&p, footer.left(), footer.top(), footer.width(), EDGE);
+            hline(&p, footer.left(), footer.top(), footer.width(), pal.edge);
             let cells = columns(footer.with_max_x(footer.right() - 8.), true);
             let count = self.count();
             let mut text = if count == 1 {
@@ -339,10 +352,10 @@ impl View {
                 cells[0],
                 &text,
                 sans(12.),
-                if missing > 0 { GOLD } else { MUTED },
+                if missing > 0 { pal.warning } else { pal.muted },
                 false,
             );
-            for (i, cpu, color) in [(3, true, MINT), (4, false, BLUE)] {
+            for (i, cpu, color) in [(3, true, pal.accent), (4, false, pal.memory)] {
                 fit(
                     &p,
                     cells[i],
@@ -401,13 +414,17 @@ impl View {
                     let active = self.chart_host.as_ref() == Some(source);
                     let res = click(ui, r, ("task-host", &item.id, source));
                     let tint = if active || res.hovered() {
-                        blend(PANEL, CYAN, 0.13)
+                        blend(pal.panel, pal.network, 0.13)
                     } else {
-                        blend(PANEL, VIOLET, 0.04)
+                        blend(pal.panel, pal.secondary, 0.04)
                     };
                     fill(&p, r, tint);
                     if active {
-                        fill(&p, rect(r.left(), r.top() + 2., 3., r.height() - 4.), CYAN);
+                        fill(
+                            &p,
+                            rect(r.left(), r.top() + 2., 3., r.height() - 4.),
+                            pal.network,
+                        );
                     }
                     if res
                         .on_hover_text(
@@ -440,7 +457,7 @@ impl View {
                 } else {
                     0.
                 };
-                for (i, cpu, color) in [(3, true, MINT), (4, false, BLUE)] {
+                for (i, cpu, color) in [(3, true, pal.accent), (4, false, pal.memory)] {
                     let partial = host.map_or(item.partial, |i| {
                         machines[i].forest.as_ref().is_some_and(|f| f.partial)
                     });
@@ -451,14 +468,14 @@ impl View {
                         cells[i].translate(vec2(0., dy)),
                         &text,
                         font,
-                        if host.is_none() { color } else { INK },
+                        if host.is_none() { color } else { pal.text },
                         true,
                     );
                 }
                 if !card && host.is_none() {
                     for (i, v, total, color) in [
-                        (3, t.cpu, self.total.cpu, MINT),
-                        (4, t.memory as f32, self.total.memory as f32, BLUE),
+                        (3, t.cpu, self.total.cpu, pal.accent),
+                        (4, t.memory as f32, self.total.memory as f32, pal.memory),
                     ] {
                         if total > 0. {
                             let w = cells[i].width().min(80.);
@@ -472,7 +489,7 @@ impl View {
                         }
                     }
                 }
-                hline(&p, r.left(), r.bottom() - 1., r.width(), LINE);
+                hline(&p, r.left(), r.bottom() - 1., r.width(), pal.line);
             }
         });
         (drill, output.state.clamped_offset().y)

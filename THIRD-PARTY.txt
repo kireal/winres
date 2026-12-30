@@ -1,9 +1,9 @@
-WinRes 0.6.1 third-party notices
+WinRes 0.6.2 third-party notices
 Windows target x86_64-pc-windows-msvc
 
-SHARED MONITOR CODE AND OPTIONAL REMOTE COLLECTORS
+SHARED MONITOR CODE, THEME ARTWORK AND OPTIONAL REMOTE COLLECTORS
   MacRes and WinRes, MIT  [001]
-  https://github.com/kireal/macres/tree/487005551db6411ddd24ac2318748e85541c0326
+  https://github.com/kireal/macres/tree/ef9311a0aba2cdd3edeb246b855540fcc686ac54
   The universal MacResSampler matches MacRes v0.6.0.
   https://github.com/kireal/macres/releases/tag/v0.6.0
   Local history uses the SQLite amalgamation included with libsqlite3-sys.

@@ -15,12 +15,22 @@ function Read-ViewerSource([string] $Name) {
 }
 $cases = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'viewer-cases.js')).Trim()
 $styles = (Read-ViewerSource 'viewer.css') + [char]10 + (Read-ViewerSource 'inspect.css')
-$logic = (Read-ViewerSource 'charts.js') + [char]10 + (Read-ViewerSource 'inspect.js')
+# Use the exact embedded presets with the same data order as the native viewer.
+$presets = @('night', 'expanse', 'winamp', 'cascade', 'studio') | ForEach-Object {
+    [IO.File]::ReadAllText((Join-Path $root "themes\$_\theme.json")).Replace('<', '\u003c')
+}
+$logic = "const WinResPresets=[$($presets -join ',')];" + [char]10 + (Read-ViewerSource 'charts.js') + [char]10 + (Read-ViewerSource 'inspect.js')
 $template = (Read-ViewerSource 'index.html') -replace '(?m)^\s*<(?:link|script) .+$',''
 $template = $template.Replace('</head>', @"
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
 <style>$styles</style></head>
 "@)
+$gallery = Join-Path $root 'docs\themes'
+$galleryPage = [IO.File]::ReadAllText((Join-Path $gallery 'index.html'))
+$galleryPage = $galleryPage.Replace('<head>', '<head><base href="../../docs/themes/">')
+$galleryPage = $galleryPage.Replace('<script defer src="gallery.js"></script>', '')
+$galleryLogic = [IO.File]::ReadAllText((Join-Path $gallery 'gallery.js'))
+$galleryChecks = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'gallery-cases.js'))
 $widths = @(320,390,768,1024,1440)
 $body = '<!doctype html><meta charset="utf-8"><title>WinRes viewer checks</title>'
 foreach ($w in $widths) {
@@ -40,8 +50,25 @@ parent.document.getElementById('w$w').textContent = result;
 "@
     $page = [Net.WebUtility]::HtmlEncode($template.Replace('</body>', $test))
     $body += "<output id=""w$w"">pending</output><iframe width=""$w"" height=""844"" srcdoc=""$page""></iframe>"
+    $controls = @"
+<script>
+window.expectedWidth = $w;
+const WinResPresets=[$($presets -join ',')];
+try {
+$galleryLogic
+const result =
+$galleryChecks
+;
+parent.document.getElementById('g$w').textContent = result;
+} catch (e) {
+  parent.document.getElementById('g$w').textContent = String(e);
 }
-# Retain the self-contained page and test results under target for inspection.
+</script></body>
+"@
+    $sample = [Net.WebUtility]::HtmlEncode($galleryPage.Replace('</body>', $controls))
+    $body += "<output id=""g$w"">pending</output><iframe width=""$w"" height=""844"" srcdoc=""$sample""></iframe>"
+}
+# Retain the page and test results under target for inspection.
 $work = [IO.Directory]::CreateDirectory((Join-Path $root 'target\viewer-test')).FullName
 $run = [IO.Directory]::CreateDirectory((Join-Path $work ([guid]::NewGuid().ToString('N')))).FullName
 $profile = Join-Path $run 'profile'
@@ -84,5 +111,7 @@ if (-not $PSBoundParameters.ContainsKey('Edge') -and $p.ExitCode -eq 0 -and [str
 foreach ($w in $widths) {
     $result = [regex]::Match($html, "<output id=""w$w"">([^<]+)</output>").Groups[1].Value
     if ($result -ne 'pass') { throw "Viewer at $w px failed ($result). Browser exit $($p.ExitCode)" }
-    Write-Output "Viewer at $w px passed."
+    $result = [regex]::Match($html, "<output id=""g$w"">([^<]+)</output>").Groups[1].Value
+    if ($result -ne 'pass') { throw "Gallery at $w px failed ($result). Browser exit $($p.ExitCode)" }
+    Write-Output "Viewer and gallery at $w px passed."
 }

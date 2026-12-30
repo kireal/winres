@@ -57,7 +57,7 @@ pub(super) struct Input<'a> {
     pub id: Source,
     pub host: Option<[u8; 32]>,
     pub title: String,
-    pub state: (String, Color32),
+    pub state: (String, Tone),
     pub capacity: Option<f32>,
     pub eligible: bool,
     pub contributes: bool,
@@ -69,7 +69,7 @@ struct Machine {
     id: Source,
     host: Option<[u8; 32]>,
     title: String,
-    state: (String, Color32),
+    state: (String, Tone),
     capacity: Option<f32>,
     eligible: bool,
     contributes: bool,
@@ -127,7 +127,7 @@ impl Machine {
             id,
             host: None,
             title: String::new(),
-            state: (String::new(), MUTED),
+            state: (String::new(), Tone::Neutral),
             capacity: None,
             eligible: true,
             contributes: false,
@@ -446,6 +446,7 @@ impl Panel {
 
 impl App {
     pub(super) fn show_tree(&mut self, ui: &mut Ui, r: Rect, title_end: f32, y: f32) {
+        let pal = palette(ui.ctx());
         let swarm = self.table.pane == Pane::Swarm;
         let label = if swarm { "Personal Swarm" } else { "This PC" };
         left(
@@ -454,14 +455,14 @@ impl App {
             y,
             format!("{label}  ·  Private"),
             sans(13.),
-            MUTED,
+            pal.muted,
         );
         if swarm::pill(
             ui,
             rect(r.right() - 171., y - 14., 126., 28.),
             "Task report",
             Glyph::Talk,
-            VIOLET,
+            pal.secondary,
             "See task costs across the dashboard or on one machine",
         ) {
             self.report.open_tasks();
@@ -491,7 +492,7 @@ impl App {
             eligible: true,
             contributes: !self.table.stale && state == "LIVE",
             state: if self.table.stale {
-                ("Last reading".into(), GOLD)
+                ("Last reading".into(), Tone::Warning)
             } else {
                 (state.into(), color)
             },

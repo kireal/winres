@@ -6,6 +6,7 @@ mod http;
 #[cfg(test)]
 mod tests;
 
+use crate::ui::theme::Design;
 use eframe::egui::{self, Context};
 use std::{
     fmt::Write as _,
@@ -165,7 +166,7 @@ impl Server {
     pub fn exploring(&self) -> bool {
         self.http.inspect.watching()
     }
-    pub fn provide_dashboard(&self, build: impl FnOnce() -> Option<Vec<u8>>) {
+    pub fn provide_dashboard(&self, build: impl FnOnce() -> Option<(Vec<u8>, Arc<Design>)>) {
         self.http.inspect.provide(build);
     }
 

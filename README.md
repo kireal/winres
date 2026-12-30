@@ -8,13 +8,23 @@ A pixel-art resource monitor for **Windows x64**, written in Rust. Follow this P
 
 Open the EXE directly. No installer, administrator access or account is needed. Tested on Windows 11 x64 with OpenGL graphics. The build is unsigned. [Check your download](docs/Guide.md#check-your-download).
 
-![WinRes showing six resource panels, a sortable process table and Byte investigating a sustained CPU spike](docs/WinRes.png)
+![WinRes showing six resource panels, a sortable process table and Byte investigating a sustained CPU spike](docs/themes/night-dashboard.png)
 
 *The previews use simulated readings, machine names, jobs and icons.*
 
+## Pick a theme
+
+WinRes 0.6.2 adds five themes. Press `F1` and select a portrait. **Night Pixel** stays the default. **Cascade**, designed for Windows, pairs a mountain lake with Skye the blue jay. Press `Ctrl+B` and ask “Which apps are growing?”
+
+[![Cascade with Skye, showing live-style readings above a sortable process table](docs/themes/cascade-dashboard.png)](docs/Themes.md)
+
+[Fluent for Windows](docs/Themes.md#add-fluent) · [Expanse](docs/themes/expanse-dashboard.png) · [Winamp Classic](docs/themes/winamp-dashboard.png) · [Studio](docs/themes/studio-dashboard.png) · [Theme guide and gallery](docs/Themes.md) · [Make a theme](themes/README.md)
+
+Choose **Layout** or press `Ctrl+L` to move, resize or hide charts. Try **Transfers** to put network and disk side by side. Switching themes keeps your layout, readings and selected time range.
+
 ## Try it
 
-- **Inspect a chart.** Hover to see a reading in a fixed spot beside the graph. Click the panel to compare a past sample with the current reading over 30 seconds to one hour. Hover over a meter above Power to check a thread’s load and estimated clock. Press `1` for the [full CPU grid](docs/CPU.png). In any detail view, **Top processes** ranks processes by that resource.
+- **Inspect a chart.** Hover to see a reading in a fixed spot beside the graph. Click the panel to compare a past sample with the current reading over 30 seconds to one hour. Hover over a meter above Power to check a thread’s load and estimated clock. Press `1` for the [full CPU grid](docs/themes/night-cpu.png). In any detail view, **Top processes** ranks processes by that resource.
 - **Find a process.** Press `/`, type `cpu>2 ram>1g`, then click a heading to sort. Press `G` to group apps and helpers or `W` to compare CPU, GPU and combined power estimates.
 - **Follow a task.** Press `T` to open the [process tree](docs/Guide.md#follow-a-process-tree). Choose **Usage** to graph an app and its helpers or **Tasks** to see what each agent is running. Ask Byte `Which task uses the most RAM?` or open [Tasks now](docs/SwarmAnalytics.md#report-on-tasks) with `Ctrl+R`.
 - **Inspect containers.** Press `C` to see running Docker containers grouped by WSL distribution or the local Windows engine. Filter, sort and inspect CPU, memory, disk rates and task counts where available. [See the container view](docs/Guide.md#containers).
@@ -44,6 +54,8 @@ Press `Ctrl+K` and choose **Add Host** to monitor a Mac, Linux machine or Window
 - [Read-only viewer](docs/Viewer.md) lets you inspect graphs in a browser. It binds to this PC’s loopback address only.
 
 ## Use from PowerShell
+
+Preview a theme with `.\WinRes.exe --theme cascade`. To save one for future launches, run `.\WinRes.exe theme set cascade | Out-String`. [More theme commands](docs/CLI.md#choose-a-theme).
 
 The same EXE also runs [CLI commands](docs/CLI.md). These examples assume the EXE is in the current directory. Piping a GUI executable makes interactive PowerShell wait for the result. For history queries, enable recording first and let WinRes collect samples.
 

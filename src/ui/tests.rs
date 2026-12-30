@@ -7,6 +7,30 @@ use crate::telemetry::{
 };
 use eframe::App as _;
 
+mod dashboard_controls;
+pub(super) mod guide_navigation;
+
+/// Walk every built-in design and both local theme examples.
+pub(super) fn designs() -> impl Iterator<Item = std::sync::Arc<theme::Design>> {
+    Skin::ALL
+        .into_iter()
+        .map(Skin::design)
+        .chain([guide_navigation::aurora(), guide_navigation::fluent()])
+}
+
+#[test]
+fn native_taskbar_identity_is_preserved_when_switching_themes() {
+    let icon = window_icon();
+    assert_eq!((icon.width, icon.height), (96, 96));
+    let viewer = eframe::icon_data::from_png_bytes(crate::APP_ICON).unwrap();
+    assert_eq!((viewer.width, viewer.height), (512, 512));
+    let ctx = egui::Context::default();
+    for skin in Skin::ALL {
+        skin.install(&ctx);
+        assert_eq!(window_icon().rgba, icon.rgba);
+    }
+}
+
 pub(super) fn fixture() -> (egui::Context, App) {
     fixture_with_still(true)
 }
@@ -17,6 +41,7 @@ fn fixture_with_still(still: bool) -> (egui::Context, App) {
 fn launch_fixture(still: bool, view: &str) -> (egui::Context, App) {
     let ctx = egui::Context::default();
     let opts = Launch {
+        theme: None,
         size: [1760., 930.],
         view: view.into(),
         snapshot: Some("unused".into()),
@@ -211,6 +236,7 @@ fn monitor_dpi_and_window_size_changes_settle_after_one_zoom_pass() {
 
 #[test]
 fn light_desktops_keep_readable_popups_and_exports_ignore_desktop_input() {
+    let pal = Skin::Night.palette();
     let (ctx, mut app) = fixture();
     let mut raw = RawInput {
         system_theme: Some(Theme::Light),
@@ -227,8 +253,8 @@ fn light_desktops_keep_readable_popups_and_exports_ignore_desktop_input() {
     assert!(raw.events.is_empty());
     let mut out = ctx.run_ui(raw, |ui| {
         assert_eq!(ui.ctx().theme(), Theme::Dark);
-        assert_eq!(ui.visuals().window_fill, RAISED);
-        assert_eq!(ui.visuals().weak_text_color(), DIM);
+        assert_eq!(ui.visuals().window_fill, pal.raised);
+        assert_eq!(ui.visuals().weak_text_color(), pal.dim);
         assert!(ui.ctx().pointer_hover_pos().is_none());
     });
     out.textures_delta.clear();
@@ -322,6 +348,7 @@ fn local_questions_stay_private_until_the_input_is_clear() {
 #[test]
 fn a_swarm_draft_pasted_and_submitted_in_one_frame_stays_private() {
     let (ctx, mut app) = launch_fixture(true, "swarm-overview");
+    app.byte.enabled = true;
     let size = vec2(1760., 930.);
     render(&ctx, &mut app, size, vec![]);
     assert!(app.can_mirror());
@@ -341,6 +368,7 @@ fn a_swarm_draft_pasted_and_submitted_in_one_frame_stays_private() {
 #[test]
 fn byte_handles_a_live_app_question_without_waiting_for_another_frame_of_telemetry() {
     let (ctx, mut app) = launch_fixture(true, "swarm-overview");
+    app.byte.enabled = true;
     let size = vec2(1760., 930.);
     render(&ctx, &mut app, size, vec![]);
     ctx.memory_mut(|m| m.request_focus(byte::input_id()));
@@ -401,9 +429,12 @@ fn windows_shortcuts_switch_scopes_and_focus_the_actual_byte_input() {
 #[test]
 fn guide_docks_or_overlays_and_does_not_capture_search_shortcuts() {
     let (ctx, mut app) = fixture();
+    app.byte.enabled = false;
     let size = vec2(1760., 930.);
     populate(&mut app, 25);
     let _ = render(&ctx, &mut app, size, vec![]);
+    assert!(!app.byte_docked(&ctx));
+    let _ = render(&ctx, &mut app, size, vec![key(Key::B)]);
     assert!(app.byte_docked(&ctx));
     let _ = render(&ctx, &mut app, size, vec![key(Key::B)]);
     assert!(!app.byte_docked(&ctx));
@@ -610,15 +641,112 @@ fn grouped_detail_opens_live_members_including_child_commands() {
 }
 
 #[test]
-fn all_dialogs_and_empty_frames_generate_finite_geometry() {
+fn theme_switches_apply_while_paused_without_resetting_the_window_or_other_contexts() {
+    let (other, _app) = fixture();
     let (ctx, mut app) = fixture();
+    app.schedule.paused = true;
+    app.table.filter = "Worker-1".into();
+    app.window = 900;
+    populate(&mut app, 30);
+    let last = app.byte.journal.latest();
+    for size in [vec2(960., 630.), vec2(1760., 930.)] {
+        app.dialog = Some(Dialog::Settings);
+        for theme in [
+            Skin::Expanse,
+            Skin::Winamp,
+            Skin::Cascade,
+            Skin::Studio,
+            Skin::Night,
+        ] {
+            click_label(&ctx, &mut app, size, theme.name());
+            assert_eq!(app.theme.key, theme.into());
+            assert_eq!(palette(&ctx).id, theme);
+            assert_eq!(palette(&other).id, Skin::Night);
+            assert_eq!(app.dialog, Some(Dialog::Settings));
+            assert_eq!(ctx.theme() == Theme::Light, theme.light());
+            assert_eq!(ctx.global_style().visuals.panel_fill, theme.palette().base);
+            assert!(app.schedule.paused && !app.motion && !app.byte_reactions);
+            assert_eq!(app.table.filter, "Worker-1");
+            assert_eq!(app.window, 900);
+            assert_eq!(app.byte.journal.latest(), last);
+        }
+    }
+}
+
+#[test]
+fn switching_theme_repaints_every_dashboard_trace_on_the_same_history() {
+    let (ctx, mut app) = fixture();
+    populate(&mut app, 121);
+    app.schedule.paused = true;
+    let pal = Skin::Winamp.palette();
+    // Six panels, with two directions on Network and Disk. Power and
+    // disk writes both use gold, and need their own separate LED meshes.
+    let peaks = [
+        pal.accent,
+        pal.secondary,
+        pal.memory,
+        pal.warning,
+        pal.network,
+        pal.upload,
+        pal.danger,
+        pal.warning,
+    ]
+    .map(analyzer::peak_color);
+    for size in [vec2(960., 630.), vec2(1760., 930.)] {
+        for skin in [
+            Skin::Winamp,
+            Skin::Studio,
+            Skin::Cascade,
+            Skin::Expanse,
+            Skin::Night,
+        ] {
+            app.theme = skin.design();
+            skin.install(&ctx);
+            let frame = render(&ctx, &mut app, size, vec![]);
+            let mut expected = if skin == Skin::Winamp {
+                peaks.to_vec()
+            } else {
+                vec![]
+            };
+            for shape in frame.shapes {
+                if let Shape::Mesh(mesh) = shape.shape
+                    && let Some(v) = mesh.vertices.iter().find(|v| peaks.contains(&v.color))
+                {
+                    let index = expected
+                        .iter()
+                        .position(|c| *c == v.color)
+                        .unwrap_or_else(|| panic!("unexpected LED peak in {skin:?}"));
+                    expected.swap_remove(index);
+                }
+            }
+            assert!(
+                expected.is_empty(),
+                "missing {skin:?} peaks at {size:?}: {expected:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn all_dialogs_and_empty_frames_generate_finite_geometry() {
+    for theme in Skin::ALL {
+        check_geometry(theme);
+    }
+}
+
+fn check_geometry(theme: Skin) {
+    let (ctx, mut app) = fixture();
+    app.theme = theme.design();
+    theme.install(&ctx);
     for size in [vec2(960., 630.), vec2(1350., 790.), vec2(1760., 930.)] {
         for dialog in [
             None,
             Some(Dialog::Settings),
             Some(Dialog::Guide),
             Some(Dialog::Licenses),
-            Some(Dialog::Recording),
+            Some(Dialog::Recording {
+                from_settings: false,
+            }),
             Some(Dialog::Viewer),
         ]
         .into_iter()
@@ -685,6 +813,14 @@ fn privacy_mask_preserves_gpu_and_power_totals() {
 fn measure_dashboard_frames() {
     let (ctx, mut app) = fixture();
     populate(&mut app, 7204);
+    for skin in Skin::ALL {
+        app.theme = skin.design();
+        app.theme.install(&ctx);
+        measure_theme_frames(&ctx, &mut app, skin);
+    }
+}
+
+fn measure_theme_frames(ctx: &Context, app: &mut App, skin: Skin) {
     for (w, h) in [(1760., 930.), (3840., 2160.)] {
         let physical = vec2(w, h);
         let scale = display_scale(physical);
@@ -692,7 +828,7 @@ fn measure_dashboard_frames() {
         // The backend sends a size measured at the previous pass's zoom.
         for _ in 0..3 {
             let measured = physical / ctx.zoom_factor();
-            let _ = render(&ctx, &mut app, measured, vec![]);
+            let _ = render(ctx, app, measured, vec![]);
         }
         for (seconds, animate) in [
             (60, false),
@@ -712,7 +848,7 @@ fn measure_dashboard_frames() {
             for i in 0..112 {
                 app.last_read = Some(Instant::now() - Duration::from_millis(20 + (i % 7) * 29));
                 let begin = Instant::now();
-                let result = render(&ctx, &mut app, size, vec![]);
+                let result = render(ctx, app, size, vec![]);
                 assert!((result.pixels_per_point - scale).abs() < 0.01);
                 shape_count = result.shapes.len();
                 let output = ctx.tessellate(result.shapes, result.pixels_per_point);
@@ -731,7 +867,7 @@ fn measure_dashboard_frames() {
             }
             time.sort_unstable();
             eprintln!(
-                "{w}x{h} {seconds:>3}s animate={animate} CPU prepare + tessellate · median {} us · p95 {} us · {shape_count} shapes · {vertices} vertices · {batches} batches",
+                "{skin:?} {w}x{h} {seconds:>3}s animate={animate} CPU prepare + tessellate · median {} us · p95 {} us · {shape_count} shapes · {vertices} vertices · {batches} batches",
                 time[50], time[95]
             );
         }
@@ -765,6 +901,7 @@ fn process_seconds() -> f64 {
 fn measure_live_monitor() {
     let ctx = egui::Context::default();
     let opts = Launch {
+        theme: None,
         size: [1760., 930.],
         view: "byte".into(),
         snapshot: Some("unused".into()),
@@ -840,6 +977,7 @@ fn live_container_view() {
     let mut app = App::new(
         &ctx,
         Launch {
+            theme: None,
             size: [1760., 930.],
             view: "containers".into(),
             snapshot: Some("unused".into()),
@@ -889,7 +1027,16 @@ fn live_container_view() {
 
 #[test]
 fn bottom_charts_use_the_panel_width_and_header_values_do_not_collide() {
+    for theme in Skin::ALL {
+        check_chart_headers(theme);
+    }
+}
+
+fn check_chart_headers(theme: Skin) {
+    let pal = theme.palette();
     let (ctx, mut app) = fixture();
+    app.theme = theme.design();
+    theme.install(&ctx);
     populate(&mut app, 60);
     app.sample.power.cpu_watts = Some(153.7);
     app.sample.gpu.adapters[0].power_w = Some(528.6);
@@ -912,7 +1059,7 @@ fn bottom_charts_use_the_panel_width_and_header_values_do_not_collide() {
         let mut labels = vec![];
         for item in result.shapes {
             match item.shape {
-                Shape::Rect(rect) if rect.fill == INSET && rect.rect.top() >= 235. => {
+                Shape::Rect(rect) if rect.fill == pal.inset && rect.rect.top() >= 235. => {
                     plots.push(rect.rect)
                 }
                 Shape::Text(text)
@@ -927,7 +1074,7 @@ fn bottom_charts_use_the_panel_width_and_header_values_do_not_collide() {
                     for (other, name) in &labels {
                         assert!(
                             !r.shrink2(vec2(0.6, 3.)).intersects(*other),
-                            "{name} and {} overlap at {width}",
+                            "{name} and {} overlap at {width} in {theme:?}",
                             text.galley.text()
                         );
                     }
@@ -971,11 +1118,12 @@ fn changing_to_processes_while_paused_clears_the_container_snapshot() {
 // Inspect the actual painted geometry. A helper that changes size one pass
 // after a width change would be missed by testing the layout function alone.
 fn readout_bounds(frame: &FullOutput) -> Rect {
+    let pal = Skin::Night.palette();
     frame
         .shapes
         .iter()
         .fold(Rect::NOTHING, |bounds, item| match &item.shape {
-            Shape::Rect(s) if s.fill == READOUT_EDGE => bounds.union(s.rect),
+            Shape::Rect(s) if s.fill == pal.readout_edge => bounds.union(s.rect),
             _ => bounds,
         })
 }
@@ -1013,6 +1161,35 @@ fn portrait(frame: &FullOutput) -> (Rect, usize, usize) {
         })
         .sum();
     (area, pose, overlay)
+}
+
+#[test]
+fn portraits_introduce_each_guide_and_return_to_updates_with_motion_off() {
+    for size in [vec2(1510., 930.), vec2(960., 680.)] {
+        let (ctx, mut app) = launch_fixture(true, "byte");
+        if size.x < 1300. {
+            app.dialog = Some(Dialog::Guide);
+        }
+        // The compact guide spends its first frame measuring the modal.
+        render(&ctx, &mut app, size, vec![]);
+        for theme in Skin::ALL {
+            app.theme = theme.design();
+            theme.install(&ctx);
+            let guide = theme.guide();
+            let idle = render(&ctx, &mut app, size, vec![]);
+            let area = portrait(&idle).0;
+            click_at(&ctx, &mut app, size, area.center());
+            let greeting = render(&ctx, &mut app, size, vec![]);
+            assert!(
+                labels(&greeting).any(|(s, _)| s == guide.hello()),
+                "{theme:?} at {size:?}"
+            );
+            assert_eq!(portrait(&greeting).1, 0);
+            click_at(&ctx, &mut app, size, area.center());
+            let resumed = render(&ctx, &mut app, size, vec![]);
+            assert!(!labels(&resumed).any(|(s, _)| s == guide.hello()));
+        }
+    }
 }
 
 #[test]
@@ -1175,13 +1352,14 @@ fn byte_keeps_the_selected_app_when_greeted_and_can_return_to_highlights() {
 }
 
 fn readout_labels(frame: &FullOutput, card: Rect) -> Vec<(&str, Rect)> {
+    let pal = Skin::Night.palette();
     // Discard text painted under the card, e.g. a neighbouring graph's scale.
     let first = frame
         .shapes
         .iter()
         .position(|item| {
             matches!(
-                &item.shape, Shape::Rect(s) if s.fill == READOUT_EDGE
+                &item.shape, Shape::Rect(s) if s.fill == pal.readout_edge
             )
         })
         .unwrap();
@@ -1201,6 +1379,7 @@ fn text_in(shapes: &[epaint::ClippedShape]) -> impl Iterator<Item = (&str, Rect)
 
 #[test]
 fn readout_stays_fixed_across_units_gaps_and_latest_sample() {
+    let pal = Skin::Night.palette();
     let (ctx, mut app) = fixture();
     let t = Instant::now();
     for (sec, rate) in [
@@ -1223,7 +1402,9 @@ fn readout_stays_fixed_across_units_gaps_and_latest_sample() {
         .shapes
         .iter()
         .find_map(|item| match &item.shape {
-            Shape::Rect(s) if s.fill == INSET && s.rect.contains(pos2(540., 346.)) => Some(s.rect),
+            Shape::Rect(s) if s.fill == pal.inset && s.rect.contains(pos2(540., 346.)) => {
+                Some(s.rect)
+            }
             _ => None,
         })
         .unwrap();
@@ -1388,6 +1569,7 @@ fn core_readout_stays_in_its_header_and_detail_scrubbing_works() {
 
 #[test]
 fn cpu_and_power_graphs_share_width_above_and_below_the_thread_strip() {
+    let pal = Skin::Night.palette();
     let (ctx, mut app) = fixture();
     populate(&mut app, 12);
     app.sample.host.core_clocks = vec![3890; 32];
@@ -1398,7 +1580,7 @@ fn cpu_and_power_graphs_share_width_above_and_below_the_thread_strip() {
             .iter()
             .filter_map(|item| match &item.shape {
                 Shape::Rect(s)
-                    if s.fill == INSET
+                    if s.fill == pal.inset
                         && s.rect.left() < 40.
                         && s.rect.width() > 350.
                         && s.rect.height() > 40. =>
@@ -1483,6 +1665,7 @@ fn missing_cpu_temperature_keeps_layout_for_one_poll_only() {
 
 #[test]
 fn missing_cpu_temperature_removes_the_plot_row_and_instructions() {
+    let pal = Skin::Night.palette();
     let (ctx, mut app) = fixture();
     ctx.global_style_mut(|s| s.animation_time = 0.);
     let size = vec2(1350., 790.);
@@ -1514,7 +1697,7 @@ fn missing_cpu_temperature_removes_the_plot_row_and_instructions() {
         );
         let wide = detail.shapes.iter().any(|s| {
             matches!(&s.shape, Shape::Rect(r)
-            if r.fill == INSET && r.rect.width() > 800. && r.rect.height() > 140.)
+            if r.fill == pal.inset && r.rect.width() > 800. && r.rect.height() > 140.)
         });
         assert_eq!(wide, temperature.is_none());
     }
@@ -1581,6 +1764,22 @@ fn isolated_peak_speaks_in_dock_and_in_compact_card_without_changing_conversatio
                 let mut moved = hover;
                 moved.spike.at += Duration::from_millis(1);
                 assert!(!app.byte.describe(moved).contains("Compile"));
+                // A long paused timestamp needs its own line in the compact card.
+                let paused = marker::Highlight {
+                    scope: Scope::Swarm,
+                    age: 3599.,
+                    ..hover
+                };
+                let mut out = ctx.run_ui(RawInput::default(), |ui| {
+                    app.byte.spike_card(ui.ctx(), paused, true);
+                });
+                out.textures_delta.clear();
+                let name = labels(&out).find(|(s, _)| *s == "BYTE").unwrap().1;
+                let time = labels(&out)
+                    .find(|(s, _)| *s == "Swarm · 59m 59s before pause")
+                    .unwrap()
+                    .1;
+                assert!(name.bottom() < time.top());
             }
             let gone = render(&ctx, &mut app, size, vec![Event::PointerGone]);
             assert!(marker::current(&ctx).is_none());
@@ -1593,7 +1792,9 @@ fn isolated_peak_speaks_in_dock_and_in_compact_card_without_changing_conversatio
 fn a_second_click_in_the_clear_history_slot_is_safe() {
     let (ctx, mut app) = fixture();
     let size = vec2(960., 630.);
-    app.dialog = Some(Dialog::Recording);
+    app.dialog = Some(Dialog::Recording {
+        from_settings: false,
+    });
     render(&ctx, &mut app, size, vec![]);
     let out = render(&ctx, &mut app, size, vec![]);
     let pos = labels(&out)
@@ -1712,7 +1913,7 @@ fn a_chart_opens_the_whole_process_list_ranked_by_its_resource() {
                     .unwrap_or_else(|| panic!("missing {s} for {column:?} at {size:?}"))
                     .1
             };
-            let title = bounds(kind.style().0);
+            let title = bounds(kind.style(Skin::Night.palette()).0);
             assert!(title.right() + 8. < bounds("Top processes").left());
             assert!(bounds("Top processes").right() < bounds("30s").left());
             click_label(&ctx, &mut app, size, "Top processes");
@@ -1725,7 +1926,7 @@ fn a_chart_opens_the_whole_process_list_ranked_by_its_resource() {
 }
 
 #[test]
-fn a_chart_opened_over_swarm_returns_to_this_macs_processes() {
+fn a_chart_opened_over_swarm_returns_to_this_pcs_processes() {
     let (ctx, mut app) = fixture();
     let size = vec2(1440., 800.);
     app.set_dashboard(true);

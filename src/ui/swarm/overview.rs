@@ -152,6 +152,9 @@ impl View {
         self.board.ranking_enabled = enabled;
     }
 
+    pub fn combined_history(&self) -> &History {
+        &self.board.history
+    }
     pub fn combined_age(&self) -> u64 {
         self.board.history.elapsed_seconds()
     }
@@ -191,6 +194,7 @@ struct Display<'a> {
 
 impl Display<'_> {
     fn graph(&self, ui: &Ui, area: Rect, metric: Metric) {
+        let pal = palette(ui.ctx());
         let board = &self.view.board;
         let summary = board.totals;
         let h = &board.history;
@@ -200,39 +204,39 @@ impl Display<'_> {
             Metric::Cpu => (
                 "CPU",
                 Glyph::Cpu,
-                MINT,
+                pal.accent,
                 c.cpu,
                 "Busy logical CPUs divided by available CPUs, including fractional limits.",
             ),
             Metric::Memory => (
                 "MEMORY",
                 Glyph::Ram,
-                BLUE,
+                pal.memory,
                 c.memory,
                 "Used RAM divided by physical RAM or reported memory limits.",
             ),
             Metric::Read => (
                 "DISK I/O",
                 Glyph::Drive,
-                CORAL,
+                pal.danger,
                 c.disk,
                 "Read and write rates summed across reporting hosts.",
             ),
             _ => (
                 "NETWORK",
                 Glyph::Network,
-                CYAN,
+                pal.network,
                 c.network,
                 "Interface rates summed by direction. Transfers within Swarm count at each end.",
             ),
         };
         let p = &ui.painter().with_clip_rect(area.expand(1.));
-        panel(p, area, EDGE, PANEL);
+        panel(p, area, pal.edge, pal.panel);
         let r = area.shrink2(vec2(if area.width() < 335. { 12. } else { 16. }, 10.));
         let x = r.left();
         let y = r.top() + 13.;
         glyph.paint(p, pos2(x + 11., y), 22., color);
-        let title = left(p, x + 30., y, title, pixel(23.), BRIGHT);
+        let title = left(p, x + 30., y, title, pal.display(23.), pal.bright);
         let count = mask.count_ones() as usize;
         let all = self.view.coverage().1;
         if count != all {
@@ -245,9 +249,9 @@ impl Display<'_> {
             fit(
                 p,
                 header,
-                &format!("{count}/{all} hosts"),
+                &format!("{count}/{all} {}", fmt::hosts(all)),
                 mono(12.),
-                GOLD,
+                pal.warning,
                 true,
             );
         }
@@ -266,12 +270,12 @@ impl Display<'_> {
         };
         let pair = match metric {
             Metric::Read => Some([
-                make(Metric::Read, "Read", CORAL),
-                make(Metric::Write, "Write", GOLD),
+                make(Metric::Read, "Read", pal.danger),
+                make(Metric::Write, "Write", pal.warning),
             ]),
             Metric::Download => Some([
-                make(Metric::Download, "Down", CYAN),
-                make(Metric::Upload, "Up", PINK),
+                make(Metric::Download, "Down", pal.network),
+                make(Metric::Upload, "Up", pal.upload),
             ]),
             _ => None,
         };
@@ -286,7 +290,7 @@ impl Display<'_> {
                     Some(hit) => hit.value(trace),
                     None => animated(trace, detail::readout(d, trace.metric), self.tween),
                 };
-                let text = left(p, x, value_y, trace.name, sans(12.5), MUTED);
+                let text = left(p, x, value_y, trace.name, sans(12.5), pal.muted);
                 let slot = rect(
                     text.right() + 5.,
                     value_y - 10.,
@@ -317,7 +321,7 @@ impl Display<'_> {
                 Some(hit) => hit.value(&trace),
                 None => animated(&trace, detail::readout(d, metric), self.tween),
             };
-            let big = left(p, x, value_y, fmt::percent(value), pixel(35.), color);
+            let big = left(p, x, value_y, fmt::percent(value), pal.display(35.), color);
             let label = if let Some(hit) = selected {
                 hit.label()
             } else if metric == Metric::Cpu {
@@ -341,7 +345,7 @@ impl Display<'_> {
                 ),
                 &label,
                 mono(12.5),
-                INK,
+                pal.text,
                 true,
             );
         }
@@ -350,6 +354,7 @@ impl Display<'_> {
 
 impl View {
     pub(in crate::ui) fn top_processes(&self, ui: &Ui, area: Rect) -> Option<usize> {
+        let pal = palette(ui.ctx());
         let p = &ui.painter().with_clip_rect(area.expand(1.));
         let r = area.shrink2(vec2(14., 9.));
         let board = &self.board;
@@ -361,7 +366,7 @@ impl View {
         let cpu = end - 89.;
         let h = y + 33.5;
         let label = if coverage as usize != count {
-            format!("Process  ·  {coverage}/{count} hosts")
+            format!("Process  ·  {coverage}/{count} {}", fmt::hosts(count))
         } else {
             "Process / Host".to_owned()
         };
@@ -371,18 +376,18 @@ impl View {
             &label,
             sans(11.5),
             if coverage as usize != count {
-                GOLD
+                pal.warning
             } else {
-                MUTED
+                pal.muted
             },
             false,
         );
-        right(p, cpu, h, "Swarm CPU", sans(11.5), MUTED);
-        right(p, end, h, "RAM", sans(11.5), MUTED);
+        right(p, cpu, h, "Swarm CPU", sans(11.5), pal.muted);
+        right(p, end, h, "RAM", sans(11.5), pal.muted);
         ui.interact(r.with_min_y(h-10.).with_max_y(h+8.),ui.scope_id().with("rank-hint"),Sense::hover())
           .on_hover_text("CPU shows the share of total Swarm capacity. Close readings keep their order. Memory uses the local footprint or remote resident size. Click a row to inspect its host.");
         let top = h + 14.;
-        hline(p, x, top, r.width(), EDGE);
+        hline(p, x, top, r.width(), pal.edge);
         if board.ranked.is_empty() {
             let msg = if self.paused {
                 "Resume to see processes."
@@ -391,7 +396,14 @@ impl View {
             } else {
                 "Waiting for process samples…"
             };
-            center(p, r.center().x, r.center().y + 20., msg, sans(13.), MUTED);
+            center(
+                p,
+                r.center().x,
+                r.center().y + 20.,
+                msg,
+                sans(13.),
+                pal.muted,
+            );
         }
         let dy = (r.bottom() - top) / 5.;
         for (i, item) in board.ranked.iter().enumerate() {
@@ -400,13 +412,13 @@ impl View {
             let response = click(ui, row, ("rank", item.host, task.pid));
             let y = row.center().y;
             if response.hovered() || response.has_focus() {
-                fill(p, row, blend(PANEL, VIOLET, 0.09));
+                fill(p, row, blend(pal.panel, pal.secondary, 0.09));
             }
             if i > 0 {
-                hline(p, x, row.top(), row.width(), LINE);
+                hline(p, x, row.top(), row.width(), pal.line);
             }
             let label = rect(x + 3., y - 20., cpu - x - 84., 20.);
-            crate::ui::activity::name(p, label, &task.name, BRIGHT);
+            crate::ui::activity::name(p, label, &task.name, pal.bright);
             let host = self.host_name(item.host);
             let location = format!("{host}  ·  {}", task.pid);
             fit(
@@ -414,7 +426,11 @@ impl View {
                 label.translate(vec2(0., 20.)),
                 &location,
                 sans(12.),
-                if item.host == 0 { MINT } else { MUTED },
+                if item.host == 0 {
+                    pal.accent
+                } else {
+                    pal.muted
+                },
                 false,
             );
             right(
@@ -423,16 +439,16 @@ impl View {
                 y - 6.,
                 fmt::percent(Some(item.share)),
                 mono(13.),
-                MINT,
+                pal.accent,
             );
-            right(p, end, y - 6., fmt::sized(task.rss), mono(12.), BLUE);
+            right(p, end, y - 6., fmt::sized(task.rss), mono(12.), pal.memory);
             let bar = rect(cpu - 50., y + 10., end - cpu + 50., 4.);
-            fill(p, bar, EDGE);
+            fill(p, bar, pal.edge);
             if item.share > 0. {
                 fill(
                     p,
                     bar.with_max_x(bar.left() + (bar.width() * item.share / 100.).max(1.)),
-                    MINT,
+                    pal.accent,
                 );
             }
             if response

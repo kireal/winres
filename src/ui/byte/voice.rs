@@ -281,6 +281,8 @@ pub(super) fn parse(input: &str) -> (Ask, Option<u64>) {
     } else if span.is_some()
         || has(&[
             "recap",
+            "briefing",
+            "replay",
             "what",
             "status",
             "report",
@@ -442,7 +444,7 @@ fn say(pose: usize, text: impl Into<String>) -> Speech {
     }
 }
 
-pub(super) fn highlight(f: &Finding) -> Speech {
+pub(super) fn highlight(guide: Persona, f: &Finding) -> Speech {
     let label = f.topic.title();
     let n = number(f);
     let who = f.actor.as_ref().map(|a| (clean_name(&a.name), a.value));
@@ -465,20 +467,50 @@ pub(super) fn highlight(f: &Finding) -> Speech {
             };
             say(
                 if f.age < 30. { 2 } else { 0 },
-                format!("{label} held at {limit:.0}%+ for {t} ({when}). {detail}"),
+                match guide {
+                    Persona::Byte => {
+                        format!("{label} held at {limit:.0}%+ for {t} ({when}). {detail}")
+                    }
+                    Persona::Vega => format!(
+                        "Sustained load on {label}. At least {limit:.0}% for {t} ({when}). {detail}"
+                    ),
+                    Persona::Riff => format!(
+                        "{label} kept up a heavy beat at {limit:.0}%+ for {t} ({when}). {detail}"
+                    ),
+                    Persona::Skye => format!(
+                        "I noticed a busy stretch. {label} stayed at {limit:.0}% or more for {t} ({when}). {detail}"
+                    ),
+                    Persona::Quill => format!(
+                        "I marked {t} of {label} at {limit:.0}% or higher ({when}). {detail}"
+                    ),
+                },
             )
         }
         Pattern::Burst { multiple } => {
             let who = who.map_or(String::new(), |(name, v)| {
                 format!(" {name} led at {}.", rate(v))
             });
+            let time = when(f.age);
+            let factor = mult(multiple);
             say(
                 if f.age < 30. { 3 } else { 0 },
-                format!(
-                    "{label} reached {n} {}, {} the prior average.{who}",
-                    when(f.age),
-                    mult(multiple)
-                ),
+                match guide {
+                    Persona::Byte => {
+                        format!("{label} reached {n} {time}, {factor} the prior average.{who}")
+                    }
+                    Persona::Vega => format!(
+                        "{label} burst detected {time}. Rate {n}, {factor} the prior average.{who}"
+                    ),
+                    Persona::Riff => format!(
+                        "{label} hit {n} {time}! That’s {factor} the previous average.{who}"
+                    ),
+                    Persona::Skye => format!(
+                        "I spotted a jump in {label} {time}. At {n}, it was {factor} the earlier average.{who}"
+                    ),
+                    Persona::Quill => format!(
+                        "I found a {label} burst {time}. {n} was {factor} the prior average.{who}"
+                    ),
+                },
             )
         }
         Pattern::MemoryChange { bytes } => say(
@@ -490,13 +522,28 @@ pub(super) fn highlight(f: &Finding) -> Speech {
             ),
         ),
         Pattern::Peak => match (f.topic, who) {
-            (Cpu | Gpu, Some((name, v))) => say(
-                if f.value > 85. && f.age < 30. { 2 } else { 0 },
-                format!(
-                    "I saw {label} hit {n} {}. {name} led at {v:.1}%.",
-                    when(f.age)
-                ),
-            ),
+            (Cpu | Gpu, Some((name, v))) => {
+                say(if f.value > 85. && f.age < 30. { 2 } else { 0 }, {
+                    let time = when(f.age);
+                    match guide {
+                        Persona::Byte => {
+                            format!("I saw {label} hit {n} {time}. {name} led at {v:.1}%.")
+                        }
+                        Persona::Vega => format!(
+                            "{label} peak logged {time} at {n}. Top process was {name} at {v:.1}%."
+                        ),
+                        Persona::Riff => {
+                            format!("{label} hit {n} {time}. {name} topped the chart at {v:.1}%!")
+                        }
+                        Persona::Skye => format!(
+                            "I noticed {label} reach {n} {time}. {name} used the most at {v:.1}%."
+                        ),
+                        Persona::Quill => {
+                            format!("{label} reached {n} {time}. At {v:.1}%, {name} led the list.")
+                        }
+                    }
+                })
+            }
             (Memory | Vram, Some((name, v))) => say(
                 0,
                 format!(
@@ -551,15 +598,28 @@ pub(super) fn when(age: f32) -> String {
     }
 }
 
-fn load(r: &Report) -> Speech {
+fn load(guide: Persona, r: &Report) -> Speech {
     match (r.cpu, r.gpu) {
-        (Some(cpu), Some(gpu)) if !r.partial(Cpu) && !r.partial(Gpu) => say(
-            0,
-            format!(
-                "Over {}, CPU averaged {cpu:.1}% and the main GPU averaged {gpu:.1}%.",
-                elapsed(r.covered)
-            ),
-        ),
+        (Some(cpu), Some(gpu)) if !r.partial(Cpu) && !r.partial(Gpu) => say(0, {
+            let span = elapsed(r.covered);
+            match guide {
+                Persona::Byte => format!(
+                    "Over {span}, CPU averaged {cpu:.1}% and the main GPU averaged {gpu:.1}%."
+                ),
+                Persona::Vega => {
+                    format!("Mean load over {span} · CPU {cpu:.1}% · main GPU {gpu:.1}%.")
+                }
+                Persona::Riff => format!(
+                    "Here’s the mix over {span}. CPU averaged {cpu:.1}% and the main GPU {gpu:.1}%."
+                ),
+                Persona::Skye => format!(
+                    "I watched for {span}. On average, CPU used {cpu:.1}% and the main GPU used {gpu:.1}%."
+                ),
+                Persona::Quill => format!(
+                    "In the {span} overview, CPU averaged {cpu:.1}% and the main GPU averaged {gpu:.1}%."
+                ),
+            }
+        }),
         (Some(cpu), Some(gpu)) => say(
             0,
             format!(
@@ -585,7 +645,8 @@ fn load(r: &Report) -> Speech {
         _ => say(0, "I need CPU or GPU readings to compare their activity."),
     }
 }
-fn recap(r: &Report) -> Speech {
+fn recap(identity: &Guide, r: &Report) -> Speech {
+    let guide = identity.voice();
     // First describe the whole selected window. A brief shift in the
     // last minute should never displace a longer, more significant episode.
     if let Some(f) = r
@@ -593,7 +654,7 @@ fn recap(r: &Report) -> Speech {
         .iter()
         .find(|f| !matches!(f.pattern, Pattern::Peak))
     {
-        return highlight(f);
+        return highlight(guide, f);
     }
     for (label, trend) in [("CPU", r.cpu_trend), ("GPU", r.gpu_trend)] {
         if let Some((earlier, recent)) = trend
@@ -651,24 +712,27 @@ fn recap(r: &Report) -> Speech {
         && cpu < 15.
         && gpu < 15.
     {
-        return say(
-            1,
+        return say(1, {
+            let note = match guide {
+                Persona::Byte => "Quiet shift for the processors.",
+                Persona::Vega => "Low load confirmed.",
+                Persona::Riff => "A mellow stretch!",
+                Persona::Skye => "All quiet from my perch.",
+                Persona::Quill => "A quiet stretch in the readings.",
+            };
             format!(
-                "Quiet shift for the processors. CPU and GPU both averaged below 15% over {}.",
+                "{note} CPU and GPU both averaged below 15% over {}.",
                 elapsed(r.covered)
-            ),
-        );
+            )
+        });
     }
     if r.covered < 8.0 {
-        return say(
-            1,
-            "Hi, I’m Byte! I’m checking load, traffic and power. Tap a reading to ask me about it.",
-        );
+        return say(1, identity.hello());
     }
     if let Some(f) = r.findings.iter().find(|f| interesting(f, r)) {
-        return highlight(f);
+        return highlight(guide, f);
     }
-    load(r)
+    load(guide, r)
 }
 
 pub(super) fn interesting(f: &Finding, r: &Report) -> bool {
@@ -691,13 +755,17 @@ pub(super) fn interesting(f: &Finding, r: &Report) -> bool {
     }
 }
 
-fn leaders(r: &Report) -> Speech {
+fn leaders(guide: Persona, r: &Report) -> Speech {
     let lead = |name: &str, seconds: f64, chip: &str| {
-        format!(
-            "{} led {chip} use for {}.",
-            clean_name(name),
-            elapsed(seconds)
-        )
+        let name = clean_name(name);
+        let span = elapsed(seconds);
+        match guide {
+            Persona::Byte => format!("{name} led {chip} use for {span}."),
+            Persona::Vega => format!("{chip} leader · {name} for {span}."),
+            Persona::Riff => format!("{name} topped the {chip} chart for {span}."),
+            Persona::Skye => format!("{name} spent {span} as the busiest app on {chip}."),
+            Persona::Quill => format!("{name} led the {chip} list for {span}."),
+        }
     };
     let cpu = r
         .cpu_leader
@@ -715,7 +783,7 @@ fn leaders(r: &Report) -> Speech {
         ),
         _ => r.findings.iter().find(|f| f.actor.is_some()).map_or_else(
             || say(0, "I haven’t got a process to match to a peak yet."),
-            highlight,
+            |f| highlight(guide, f),
         ),
     }
 }
@@ -824,7 +892,13 @@ fn disk_leader(r: &Report, topic: Topic) -> Speech {
     )
 }
 
-pub(super) fn answer(ask: Ask, r: &Report, snapshot: Option<&containers::Summary>) -> Speech {
+pub(super) fn answer(
+    identity: &Guide,
+    ask: Ask,
+    r: &Report,
+    snapshot: Option<&containers::Summary>,
+) -> Speech {
+    let guide = identity.voice();
     match ask {
         Ask::Containers(question) => return say(0, question.answer(snapshot)),
         Ask::Window => {
@@ -840,32 +914,23 @@ pub(super) fn answer(ask: Ask, r: &Report, snapshot: Option<&containers::Summary
             );
         }
         Ask::Help => {
-            return say(
-                1,
-                "Try “Which apps are growing?”, “CPU bursts”, “Who was writing?” or “Container RAM”. I use local readings only.",
-            );
+            return say(1, guide.help());
         }
         Ask::Unrecognized => {
-            return say(
-                0,
-                "I only know this PC’s counters. Try CPU, GPU, RAM, traffic, disk, energy or a recap.",
-            );
+            return say(0, guide.unknown());
         }
         _ => (),
     }
     if r.covered == 0.0 {
-        return say(
-            1,
-            "Hi, I’m Byte! I’m taking my first readings. Ask me what’s happening in a moment.",
-        );
+        return say(1, identity.waiting.as_str());
     }
     match ask {
-        Ask::Load => load(r),
-        Ask::Recap => recap(r),
+        Ask::Load => load(guide, r),
+        Ask::Recap => recap(identity, r),
         Ask::PowerDraw { average } => power_draw(r, average),
         Ask::Resource(topic) => {
             if let Some(f) = r.peak(topic) {
-                return highlight(f);
+                return highlight(guide, f);
             }
             if r.duration(topic) == 0.0 {
                 say(0, format!("I don’t have {} readings in this window.", topic.title()))
@@ -903,13 +968,13 @@ pub(super) fn answer(ask: Ask, r: &Report, snapshot: Option<&containers::Summary
             || say(0, "I have no disk totals for this window yet."),
             |(read, write)| say(1, format!("I counted roughly {} read and {} written in {}.",
                 amount(read), amount(write), elapsed(r.duration(Read))))),
-        Ask::Apps => leaders(r),
+        Ask::Apps => leaders(guide, r),
         Ask::DiskLeader(topic) => disk_leader(r, topic),
         Ask::Peaks => r.findings.iter().find_map(|f| r.peak(f.topic))
-            .map_or_else(|| say(1, "I haven’t recorded an active peak yet."), highlight),
+            .map_or_else(|| say(1, "I haven’t recorded an active peak yet."), |f| highlight(guide, f)),
         Ask::Temperatures(chip) => temperatures(r, chip),
         Ask::Spikes => r.findings.iter().find(|f|matches!(f.pattern,Pattern::Burst{..}))
-            .map_or_else(|| say(1, "No transfer bursts yet. I compare disk and network rates with up to a minute of earlier readings."), highlight),
+            .map_or_else(|| say(1, "No transfer bursts yet. I compare disk and network rates with up to a minute of earlier readings."), |f| highlight(guide, f)),
         Ask::Containers(_) | Ask::Earlier | Ask::Help | Ask::Unrecognized | Ask::Window => {
             unreachable!()
         }
@@ -919,6 +984,10 @@ pub(super) fn answer(ask: Ask, r: &Report, snapshot: Option<&containers::Summary
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn answer(ask: Ask, report: &Report, containers: Option<&containers::Summary>) -> Speech {
+        super::answer(&Guide::new(Skin::Night), ask, report, containers)
+    }
+
     #[test]
     fn power_and_temperature_answers_distinguish_live_window_and_scope() {
         use crate::telemetry::Sample;
@@ -985,8 +1054,16 @@ mod tests {
         }
         let r = journal.report(1800);
         let recap = answer(Ask::Recap, &r, None);
-        for snippet in ["10m 00s", "20m ago", "worker.exe"] {
-            assert!(recap.text.contains(snippet), "{}", recap.text);
+        let mut voices = std::collections::HashSet::new();
+        for guide in Skin::ALL.map(Guide::new) {
+            let line = super::answer(&guide, Ask::Recap, &r, None);
+            assert_eq!(line.focus, recap.focus);
+            for snippet in ["80%", "10m 00s", "20m ago", "worker.exe"] {
+                assert!(line.text.contains(snippet), "{}", line.text);
+            }
+            assert!(voices.insert(line.text));
+            let peak = super::answer(&guide, Ask::Resource(Cpu), &r, None);
+            assert!(peak.text.contains("peak.exe") && peak.text.contains("98"));
         }
         assert_eq!(recap.pose, 0);
         assert!(

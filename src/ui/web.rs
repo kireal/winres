@@ -12,7 +12,7 @@ pub(super) struct Viewer {
     saved: (u16, String),
     port: String,
     host: String,
-    notice: Option<(&'static str, Color32)>,
+    notice: Option<(&'static str, Tone)>,
 }
 
 impl Viewer {
@@ -73,7 +73,10 @@ impl Viewer {
             Action::Status => (),
             Action::Disable => {
                 self.stop();
-                self.notice = Some(("Viewer disabled. The previous link has expired.", MUTED));
+                self.notice = Some((
+                    "Viewer disabled. The previous link has expired.",
+                    Tone::Neutral,
+                ));
             }
             Action::CopyLink => {
                 let s = self
@@ -83,7 +86,7 @@ impl Viewer {
                 ctx.copy_text(s.link());
                 self.notice = Some((
                     "Private link copied. Close Settings to resume sharing.",
-                    MINT,
+                    Tone::Live,
                 ));
             }
             Action::Configure | Action::Enable => {
@@ -114,10 +117,11 @@ impl Viewer {
                     self.server = Some(server);
                     self.notice = Some((
                         "Ready. Copy the private link, then close Settings to share the dashboard.",
-                        MINT,
+                        Tone::Live,
                     ));
                 } else if different {
-                    self.notice = Some(("Saved. Enable the viewer to create a new link.", MINT));
+                    self.notice =
+                        Some(("Saved. Enable the viewer to create a new link.", Tone::Live));
                 }
             }
         }
@@ -132,15 +136,16 @@ impl Viewer {
     }
 
     pub fn settings(&mut self, ui: &mut Ui, r: Rect) {
+        let pal = palette(ui.ctx());
         let p = ui.painter().clone();
         let x = r.left();
         let y = r.top();
         let on = self.enabled();
-        left(&p, x, y + 24., "Read-only viewer", sans(17.), BRIGHT);
+        left(&p, x, y + 24., "Read-only viewer", sans(17.), pal.bright);
         let (status, accent) = if on {
-            ("ENABLED", MINT)
+            ("ENABLED", pal.accent)
         } else {
-            ("OFF", MUTED)
+            ("OFF", pal.muted)
         };
         let t = right(&p, r.right(), y + 24., status, mono(13.), accent);
         fill(&p, rect(t.left() - 15., y + 20., 8., 8.), accent);
@@ -150,7 +155,7 @@ impl Viewer {
             y + 55.,
             "Browse graphs and machines on your phone, tablet or another computer.",
             sans(14.),
-            INK,
+            pal.text,
         );
         left(
             &p,
@@ -158,19 +163,19 @@ impl Viewer {
             y + 78.,
             "Viewers can also mirror this window. Settings and process details stay private.",
             sans(14.),
-            INK,
+            pal.text,
         );
-        hline(&p, x, y + 102., r.width(), LINE);
-        left(&p, x, y + 130., "Local port", sans(14.), BRIGHT);
+        hline(&p, x, y + 102., r.width(), pal.line);
+        left(&p, x, y + 130., "Local port", sans(14.), pal.bright);
         left(
             &p,
             x + 148.,
             y + 130.,
             "Private HTTPS host",
             sans(14.),
-            BRIGHT,
+            pal.bright,
         );
-        right(&p, r.right(), y + 130., "Optional", sans(13.), MUTED);
+        right(&p, r.right(), y + 130., "Optional", sans(13.), pal.muted);
         let port = rect(x, y + 148., 132., 36.);
         let host = rect(x + 148., y + 148., r.width() - 148., 36.);
         for (area, value, id, hint, max) in [
@@ -185,7 +190,12 @@ impl Viewer {
         ] {
             let id = Id::unique(id);
             let hot = ui.memory(|m| m.has_focus(id));
-            field(&p, area, if hot { CYAN } else { EDGE }, INSET);
+            field(
+                &p,
+                area,
+                if hot { pal.network } else { pal.edge },
+                pal.inset,
+            );
             let inside = area.shrink2(vec2(10., 6.));
             if on {
                 fit(
@@ -197,7 +207,7 @@ impl Viewer {
                         value.as_str()
                     },
                     mono(14.),
-                    INK,
+                    pal.text,
                     false,
                 );
             } else if ui
@@ -207,8 +217,8 @@ impl Viewer {
                         .id(id)
                         .char_limit(max)
                         .font(mono(14.))
-                        .text_color(BRIGHT)
-                        .hint_text(RichText::new(hint).color(DIM))
+                        .text_color(pal.bright)
+                        .hint_text(RichText::new(hint).color(pal.dim))
                         .desired_width(inside.width())
                         .frame(Frame::NONE)
                         .margin(0.),
@@ -228,7 +238,7 @@ impl Viewer {
             y + 212.,
             format!("Listens on 127.0.0.1:{port} only. Use a private tunnel for another device."),
             sans(13.5),
-            INK,
+            pal.text,
         );
         left(
             &p,
@@ -236,16 +246,16 @@ impl Viewer {
             y + 236.,
             "Set a hostname only for a private HTTPS proxy you control. No tunnel is created.",
             sans(13.5),
-            MUTED,
+            pal.muted,
         );
-        hline(&p, x, y + 260., r.width(), LINE);
+        hline(&p, x, y + 260., r.width(), pal.line);
         left(
             &p,
             x,
             y + 283.,
             "Viewers can see host, container and process names and up to five minutes of charts.",
             sans(13.5),
-            INK,
+            pal.text,
         );
         left(
             &p,
@@ -253,7 +263,7 @@ impl Viewer {
             y + 306.,
             "Disabling or quitting revokes the link. The viewer starts off each launch.",
             sans(13.5),
-            MUTED,
+            pal.muted,
         );
         let controls = r.bottom() - 34.;
         if let Some((text, color)) = self.notice {
@@ -262,7 +272,7 @@ impl Viewer {
                 rect(x, controls - 40., r.width(), 25.),
                 text,
                 sans(13.5),
-                color,
+                color.color(&pal),
                 false,
             );
         }
@@ -286,12 +296,12 @@ impl Viewer {
                 https_host: None,
             };
             if let Err(e) = self.command(ui.ctx(), request, true) {
-                self.notice = Some((e, CORAL));
+                self.notice = Some((e, Tone::Error));
             }
         } else if action(ui, primary, "Enable", Glyph::Play)
             && let Err(e) = self.start(ui.ctx())
         {
-            self.notice = Some((e, CORAL));
+            self.notice = Some((e, Tone::Error));
         }
     }
 }
@@ -321,14 +331,14 @@ impl App {
                 self.viewer.stop();
                 self.viewer.notice = Some((
                     "Viewer stopped unexpectedly. Enable it again to create a new link.",
-                    CORAL,
+                    Tone::Error,
                 ));
                 return;
             }
             server.refresh(ctx, allowed, Duration::from_millis(self.schedule.millis));
         }
         if allowed && let Some(server) = self.viewer.server.as_ref() {
-            server.provide_dashboard(|| self.dashboard_payload(ctx));
+            server.provide_dashboard(|| Some((self.dashboard_payload(ctx)?, self.theme.clone())));
         }
     }
 }
@@ -398,7 +408,9 @@ mod tests {
             Dialog::Swarm,
             Dialog::Settings,
             Dialog::Licenses,
-            Dialog::Recording,
+            Dialog::Recording {
+                from_settings: false,
+            },
             Dialog::Report,
             Dialog::Agents,
             Dialog::Fleets,

@@ -1,6 +1,6 @@
-//! One frozen report drives every track, event and Byte readout. Navigation
+//! One frozen report drives every track, event and guide readout. Navigation
 //! never queries SQLite or reorders hosts. Only an explicit reload reads again.
-use super::{detail::action, format as fmt, glyph::Glyph, style::*};
+use super::{byte::Byte, detail::action, format as fmt, glyph::Glyph, style::*};
 use crate::archive::{
     analysis::{self, Event, Host, Kind, Report, Usage},
     cli::Profile,
@@ -136,10 +136,11 @@ impl State {
         ui: &mut Ui,
         area: Rect,
         y: f32,
-        logo: TextureId,
+        guide: &Byte,
         private: bool,
         recording: crate::archive::Mode,
     ) -> bool {
+        let pal = palette(ui.ctx());
         let x = area.right() - 307.;
         for (i, (label, minutes)) in [("1h", 60), ("24h", 1440), ("7d", 10080)]
             .into_iter()
@@ -172,12 +173,7 @@ impl State {
                 let c = area.center();
                 let p = ui.painter();
                 let off = recording == crate::archive::Mode::Off;
-                p.image(
-                    logo,
-                    Rect::from_center_size(c - vec2(0., 79.), vec2(64., 64.)),
-                    Rect::from_min_max(Pos2::ZERO, pos2(1., 1.)),
-                    Color32::WHITE,
-                );
+                guide.avatar(p, Rect::from_center_size(c - vec2(0., 79.), vec2(64., 64.)));
                 let (heading, subtitle) = if off {
                     (
                         "No history saved yet",
@@ -189,15 +185,15 @@ impl State {
                         "Leave WinRes running for a minute, then refresh this report.",
                     )
                 };
-                center(p, c.x, c.y - 16., heading, sans(19.), BRIGHT);
-                center(p, c.x, c.y + 13., subtitle, sans(14.), INK);
+                center(p, c.x, c.y - 16., heading, sans(19.), pal.bright);
+                center(p, c.x, c.y + 13., subtitle, sans(14.), pal.text);
                 center(
                     p,
                     c.x,
                     c.y + 37.,
                     "Compare CPU, RAM, disk and network activity across hosts for up to a week.",
                     sans(13.),
-                    MUTED,
+                    pal.muted,
                 );
                 return action(
                     ui,
@@ -227,16 +223,16 @@ impl State {
                     rect(area.left() + 401., y - 11., width, 22.),
                     &dates,
                     mono(12.),
-                    MUTED,
+                    pal.muted,
                     false,
                 );
-                self.replay.draw(ui, area, logo, data, &mut self.profile);
+                self.replay.draw(ui, area, guide, data, &mut self.profile);
                 return false;
             }
         };
         let c = area.center();
-        Glyph::Time.paint(ui.painter(), c - vec2(0., 32.), 32., MINT);
-        center(ui.painter(), c.x, c.y + 12., msg, sans(15.), INK);
+        Glyph::Time.paint(ui.painter(), c - vec2(0., 32.), 32., pal.accent);
+        center(ui.painter(), c.x, c.y + 12., msg, sans(15.), pal.text);
         if self.pending.is_some() {
             ui.ctx().request_repaint_after(Duration::from_millis(200));
         }
@@ -390,7 +386,7 @@ impl Replay {
         &mut self,
         ui: &mut Ui,
         area: Rect,
-        logo: TextureId,
+        guide: &Byte,
         data: &Report,
         profile: &mut Profile,
     ) {
@@ -444,10 +440,11 @@ impl Replay {
                 .with_max_y(note.top() - 10.),
             data,
         );
-        self.note(ui, note, data, logo);
+        self.note(ui, note, data, guide);
     }
 
     fn options(&mut self, ui: &mut Ui, line: Rect, data: &Report, profile: &mut Profile) {
+        let pal = palette(ui.ctx());
         let mut x = line.left();
         let y = line.center().y;
         let text = match self.metric {
@@ -478,6 +475,21 @@ impl Replay {
                         .layout(Layout::left_to_right(Align::Center)),
                 );
                 picker.spacing_mut().interact_size.y = 26.;
+                // The native combo uses button colors, independently of the
+                // popup's menu fill. Match the adjacent track controls.
+                let visuals = picker.visuals_mut();
+                let widgets = &mut visuals.widgets;
+                for (state, fill, edge) in [
+                    (&mut widgets.inactive, pal.raised, pal.edge),
+                    (&mut widgets.hovered, pal.hover, pal.accent),
+                    (&mut widgets.active, pal.active_bg, pal.active_edge),
+                    (&mut widgets.open, pal.active_bg, pal.active_edge),
+                ] {
+                    state.weak_bg_fill = fill;
+                    state.bg_stroke = Stroke::new(1., edge);
+                    state.corner_radius = visuals.menu_corner_radius;
+                }
+                widgets.open.fg_stroke.color = pal.accent;
                 ComboBox::from_id_salt("sampled-names")
                     .width(224.)
                     .truncate()
@@ -505,7 +517,8 @@ impl Replay {
                     Metric::AppMemory => "Peak RAM when listed",
                     _ => "Seen / sampled min",
                 };
-                format!("{unit}  ·  {} appearances", a.appearances)
+                let noun = if a.appearances == 1 { "appearance" } else { "appearances" };
+                format!("{unit}  ·  {} {noun}", a.appearances)
             }
             Metric::App | Metric::AppCpu | Metric::AppMemory => {
                 "No saved names here. Load + processes keeps sampled CPU leaders for seven days."
@@ -525,19 +538,20 @@ impl Replay {
             y,
             format!("{} min / bar", data.step_minutes),
             mono(12.),
-            MUTED,
+            pal.muted,
         );
         fit(
             ui.painter(),
             rect(x, y - 12., end - 115. - x, 24.),
             &text,
             sans(13.),
-            INK,
+            pal.text,
             false,
         );
     }
 
     fn highlights(&mut self, ui: &Ui, r: Rect, data: &Report) {
+        let pal = palette(ui.ctx());
         let w = (r.width() - 10.) / 2.;
         for (i, kind) in [Kind::CpuJump, Kind::DiskPeak].into_iter().enumerate() {
             let area = rect(r.left() + i as f32 * (w + 10.), r.top(), w, r.height());
@@ -560,7 +574,7 @@ impl Replay {
                     area.center().y,
                     msg,
                     sans(13.),
-                    MUTED,
+                    pal.muted,
                 );
                 continue;
             };
@@ -572,12 +586,12 @@ impl Replay {
             let (label, color, hint) = match e.kind {
                 Kind::CpuJump => (
                     format!("CPU jump  +{:.0} pts", size(e)),
-                    MINT,
+                    pal.accent,
                     "Compare this minute with the preceding five minutes on this host.",
                 ),
                 Kind::DiskPeak => (
                     format!("Peak I/O  {}", fmt::rate(e.value as u64)),
-                    CORAL,
+                    pal.danger,
                     "Highest measured disk read + write rate over a well-covered minute.",
                 ),
             };
@@ -588,21 +602,24 @@ impl Replay {
             field(
                 p,
                 area,
-                if hot { color } else { EDGE },
+                if hot { color } else { pal.edge },
                 if hot {
-                    blend(RAISED, color, 0.08)
+                    blend(pal.raised, color, 0.08)
                 } else {
-                    RAISED
+                    pal.raised
                 },
             );
             Glyph::ArrowRight.paint(p, pos2(area.left() + 18., area.center().y), 14., color);
+            // A weekly timestamp also includes the date. Keep room for the
+            // host suffix that distinguishes otherwise identical events.
+            let sep = if w < 500. { " · " } else { "   ·   " };
             fit(
                 p,
                 area.with_min_x(area.left() + 34.)
                     .with_max_x(area.right() - 9.),
-                &format!("{label}   ·   {when}   ·   {name}"),
+                &format!("{label}{sep}{when}{sep}{name}"),
                 mono(12.5),
-                if hot { BRIGHT } else { INK },
+                if hot { pal.bright } else { pal.text },
                 false,
             );
             if response
@@ -615,7 +632,8 @@ impl Replay {
         }
     }
 
-    fn note(&self, ui: &Ui, area: Rect, data: &Report, logo: TextureId) {
+    fn note(&self, ui: &Ui, area: Rect, data: &Report, guide: &Byte) {
+        let pal = palette(ui.ctx());
         let h = &data.hosts[self.host];
         let u = &h.points[self.bin];
         let time = data.start_ms + (data.step_minutes * self.bin) as i64 * 60_000;
@@ -658,16 +676,11 @@ impl Replay {
             (at, description, evidence)
         };
         let p = ui.painter();
-        panel(p, area, EDGE, INSET);
+        panel(p, area, pal.edge, pal.inset);
         let y = area.center().y;
-        p.image(
-            logo,
-            rect(area.left() + 12., y - 24., 48., 48.),
-            Rect::from_min_max(Pos2::ZERO, pos2(1., 1.)),
-            Color32::WHITE,
-        );
+        guide.avatar(p, rect(area.left() + 12., y - 24., 48., 48.));
         let x = area.left() + 74.;
-        let name = left(p, x, y - 11., &when, mono(13.), GOLD);
+        let name = left(p, x, y - 11., &when, mono(13.), pal.warning);
         let label = format!("{}   ·   {headline}", h.name);
         fit(
             p,
@@ -679,7 +692,7 @@ impl Replay {
             ),
             &label,
             sans(14.),
-            BRIGHT,
+            pal.bright,
             false,
         );
         fit(
@@ -687,7 +700,7 @@ impl Replay {
             rect(x, y, area.right() - x - 14., 24.),
             &evidence,
             sans(13.),
-            MUTED,
+            pal.muted,
             false,
         );
         ui.interact(area, ui.scope_id().with("report-note"), Sense::hover())
@@ -734,6 +747,7 @@ impl Replay {
 }
 
 fn totals(ui: &Ui, r: Rect, data: &Report) {
+    let pal = palette(ui.ctx());
     let p = ui.painter();
     let s = &data.swarm;
     let hours = |v: f64| {
@@ -743,32 +757,32 @@ fn totals(ui: &Ui, r: Rect, data: &Report) {
             fmt::DASH.into()
         }
     };
-    field(p, r, LINE, INSET);
+    field(p, r, pal.line, pal.inset);
     let pitch = r.width() / 4.;
     let y = r.center().y;
     for (i, (title, value, tint, tip)) in [
         (
             "SWARM CPU",
             Metric::Cpu.label(s, 0),
-            MINT,
+            pal.accent,
             "Busy logical core time as a share of observed capacity.",
         ),
         (
             "BUSY CORE-HOURS",
             hours(s.busy_core_hours),
-            BLUE,
+            pal.memory,
             "Total busy logical CPU time measured across hosts.",
         ),
         (
             "SPARE CORE-HOURS",
             hours(s.spare_core_hours),
-            VIOLET,
+            pal.secondary,
             "Observed capacity minus busy time. Missing intervals contribute nothing.",
         ),
         (
             "CPU COVERAGE",
             format!("{:.1}%", s.cpu_coverage_pct),
-            GOLD,
+            pal.warning,
             "Share of the selected period with CPU readings across hosts in this report.",
         ),
     ]
@@ -777,10 +791,10 @@ fn totals(ui: &Ui, r: Rect, data: &Report) {
     {
         let x = r.left() + i as f32 * pitch;
         if i != 0 {
-            vline(p, x, y - 19., 38., EDGE);
+            vline(p, x, y - 19., 38., pal.edge);
         }
-        left(p, x + 17., y - 13., title, mono(12.), MUTED);
-        let number = left(p, x + 16., y + 11., value, pixel(30.), tint);
+        left(p, x + 17., y - 13., title, mono(12.), pal.muted);
+        let number = left(p, x + 16., y + 11., value, pal.display(30.), tint);
         if i == 0
             && let Some(cpu) = s.avg_cpu_pct
         {
@@ -793,7 +807,7 @@ fn totals(ui: &Ui, r: Rect, data: &Report) {
                     12.,
                 ),
                 cpu as f32,
-                MINT,
+                pal.accent,
                 6.,
             );
         }
@@ -802,13 +816,9 @@ fn totals(ui: &Ui, r: Rect, data: &Report) {
                 p,
                 r.right() - 16.,
                 y + 11.,
-                if data.hosts.len() == 1 {
-                    "1 host".to_owned()
-                } else {
-                    format!("{} hosts", data.hosts.len())
-                },
+                format!("{} {}", data.hosts.len(), fmt::hosts(data.hosts.len())),
                 mono(12.),
-                INK,
+                pal.text,
             );
         }
         ui.interact(
@@ -846,21 +856,13 @@ impl super::App {
             let data = tasks.frozen.clone().unwrap_or_else(|| {
                 self.task_snapshot(ui.ctx(), self.table.pane == super::Pane::Swarm)
             });
-            tasks.show(ui, area, y, self.logo.id(), data);
+            tasks.show(ui, area, y, &self.byte, data);
             self.report.tasks = Some(tasks);
-        } else {
-            if self.report.show(
-                ui,
-                area,
-                y,
-                self.logo.id(),
-                self.private,
-                self.recorder.mode,
-            ) {
-                self.confirm_clear = false;
-                self.recorder.dismiss_clear_status();
-                self.dialog = Some(super::Dialog::Recording);
-            }
+        } else if self
+            .report
+            .show(ui, area, y, &self.byte, self.private, self.recorder.mode)
+        {
+            self.open_history();
         }
     }
 }

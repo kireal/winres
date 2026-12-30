@@ -2,7 +2,7 @@
 use super::{App, Pane, Preferences};
 use crate::control::{
     Command, Reply,
-    settings::{Monitor, Operation, Request, Status, View},
+    settings::{Custom, Monitor, Operation, Request, Status, View},
 };
 use eframe::egui::Context;
 
@@ -37,14 +37,21 @@ impl App {
                 .viewer
                 .command(ctx, r, !self.can_mirror())
                 .map(Reply::Viewer),
-            Command::Settings(r) => self
-                .update_settings(r, Preferences::save_settings)
-                .map(Reply::Settings),
+            Command::Settings(r) => {
+                let before = self.theme.clone();
+                let result = self.update_settings(r, Preferences::save_settings)?;
+                if !self.theme.same(&before) {
+                    self.theme.install(ctx);
+                }
+                Ok(Reply::Settings(result))
+            }
         }
     }
 
     fn current_settings(&self) -> Status {
         Status {
+            theme: Some(self.theme.key),
+            custom: Custom::for_design(&self.theme),
             interval_ms: self.schedule.millis,
             monitor: if self.swarm.background {
                 Monitor::Always
@@ -69,7 +76,7 @@ impl App {
     fn update_settings(
         &mut self,
         request: Request,
-        save: impl FnOnce(&Request) -> Result<(), &'static str>,
+        save: impl FnOnce(&Request) -> Result<bool, &'static str>,
     ) -> Result<Status, &'static str> {
         request.validate()?;
         let current = self.current_settings();
@@ -86,7 +93,17 @@ impl App {
                 "Resolve the unsaved change in Settings → History before editing monitoring.",
             );
         }
+        // Resolve the complete pack before touching any preference or live
+        // control. Re-applying the same ID also picks up PNG-only edits.
+        let target = request
+            .theme
+            .map(|key| key.load())
+            .transpose()
+            .map_err(|_| "Cannot load this theme. Check it with winres theme validate.")?;
+        let appearance = target.as_ref().unwrap_or(&self.theme);
         let mut next = Status {
+            theme: Some(appearance.key),
+            custom: Custom::for_design(appearance),
             interval_ms: request.interval_ms.unwrap_or(current.interval_ms),
             monitor: request.monitor.unwrap_or(current.monitor),
             recording: request.recording.unwrap_or(current.recording),
@@ -97,11 +114,18 @@ impl App {
         };
         next.would_change = next != current || (request.view.is_some() && self.table.expanded);
         if request.dry_run {
+            // A one-launch override may already have the requested appearance
+            // even though the next launch would still use another theme.
+            if let Some(theme) = request.theme
+                && !next.would_change
+            {
+                next.would_change = theme != super::ThemeKey::saved()?;
+            }
             next.dry_run = true;
             return Ok(next);
         }
         if request.persists() {
-            save(&request)?;
+            next.would_change |= save(&request)?;
             // Ignore these already saved choices when merging later GUI changes on exit.
             if let Some(initial) = self.preferences.as_mut() {
                 initial.apply_settings(&request);
@@ -119,6 +143,13 @@ impl App {
             self.confirm_clear = false;
         }
         self.swarm.background = next.monitor == Monitor::Always;
+        if let Some(theme) = target {
+            if !self.theme.same(&theme) {
+                self.theme = theme;
+                self.theme_picker = None;
+            }
+            self.theme_error = None;
+        }
         self.swarm.local_containers = next.local_containers;
         self.byte.enabled = next.byte;
         next.changed = next.would_change;
@@ -135,8 +166,10 @@ mod tests {
         let (_, mut app) = crate::ui::tests::fixture();
         app.schedule.paused = true;
         let before = app.current_settings();
+        assert!(before.byte);
         let mut request = Request {
             settings: Operation::Configure,
+            theme: Some(crate::ui::Skin::Cascade.into()),
             interval_ms: Some(5000),
             view: Some(View::Swarm),
             monitor: Some(Monitor::Always),
@@ -149,17 +182,19 @@ mod tests {
             .update_settings(request, |_| panic!("preview must be read-only"))
             .unwrap();
         assert!(result.would_change && !result.changed && result.paused && result.local_containers);
+        assert_eq!(result.theme, Some(crate::ui::Skin::Cascade.into()));
         assert_eq!(app.current_settings(), before);
         request.dry_run = false;
         assert!(app.update_settings(request, |_| Err("busy")).is_err());
         assert_eq!(app.current_settings(), before);
-        let result = app.update_settings(request, |_| Ok(())).unwrap();
+        let result = app.update_settings(request, |_| Ok(true)).unwrap();
         assert!(result.changed && result.paused && !result.byte);
+        assert_eq!(app.theme.key, crate::ui::Skin::Cascade.into());
         assert_eq!(app.current_settings().view, View::Swarm);
         assert_eq!(app.schedule.millis, 5000);
         assert!(app.swarm.background && app.swarm.local_containers);
         assert_eq!(app.recorder.mode, Mode::Processes);
-        assert!(!app.update_settings(request, |_| Ok(())).unwrap().changed);
+        assert!(!app.update_settings(request, |_| Ok(false)).unwrap().changed);
         let back = Request {
             settings: Operation::Configure,
             view: Some(View::ThisPc),

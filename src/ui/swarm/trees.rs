@@ -39,7 +39,7 @@ impl View {
                 match peer.watch.tree() {
                     Some(Ok(data)) => Some(data),
                     Some(Err(())) => {
-                        (status, color) = ("Tree unavailable", GOLD);
+                        (status, color) = ("Tree unavailable", Tone::Warning);
                         None
                     }
                     None => None,

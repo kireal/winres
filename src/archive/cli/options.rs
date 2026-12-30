@@ -73,6 +73,7 @@ Apps, explain, anomalies and efficiency cover up to seven days of history.
 Efficiency shows historical job fit and defaults to rust-build thresholds.
 Process results use sampled CPU leaders. They can miss brief or quiet jobs.
 No query initiates a connection or starts WinRes.
+Run winres theme --help to list or change the appearance, even when closed.
 Run winres settings --help to configure the dashboard, sampling and history.
 
 Viewer controls use the running app. Run winres viewer --help.";

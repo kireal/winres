@@ -338,6 +338,7 @@ impl View {
         paused: bool,
         loading: bool,
     ) -> super::Pane {
+        let pal = palette(ui.ctx());
         let p = ui.painter().clone();
         let y = r.center().y;
         let count = if self.filter.trim().is_empty() {
@@ -358,9 +359,9 @@ impl View {
         let search = rect(toggle.left() - 8. - w, y - 15., w, 30.);
         if (paused || loading) && search.left() - tabs_end > 110. {
             let (icon, title, color) = if paused {
-                (Glyph::Pause, "Paused", GOLD)
+                (Glyph::Pause, "Paused", pal.warning)
             } else {
-                (Glyph::Time, "Checking…", MUTED)
+                (Glyph::Time, "Checking…", pal.muted)
             };
             icon.paint(&p, pos2(tabs_end + 22., y), 14., color);
             left(&p, tabs_end + 34., y, title, sans(12.5), color);
@@ -373,7 +374,7 @@ impl View {
         };
         if field
             .show(ui, search, &mut self.filter, &mut self.focus)
-            .on_hover_text("Search by name, image, engine or ID prefix  [/]  [Cmd+F]")
+            .on_hover_text("Search by name, image, engine or ID prefix  [/]  [Ctrl+F]")
             .changed()
         {
             self.changed();
@@ -382,9 +383,10 @@ impl View {
     }
 
     fn headers(&mut self, ui: &Ui, header: Rect, columns: &[(Column, Rect); 9]) {
+        let pal = palette(ui.ctx());
         let p = ui.painter();
-        fill(p, header, RAISED);
-        hline(p, header.left(), header.bottom(), header.width(), EDGE);
+        fill(p, header, pal.raised);
+        hline(p, header.left(), header.bottom(), header.width(), pal.edge);
         let font = sans(if header.width() < 1150. { 12. } else { 13. });
         for &(col, cell) in columns {
             if cell.width() <= 0. {
@@ -394,14 +396,14 @@ impl View {
             let current = col == self.column;
             let hot = response.hovered() || response.has_focus();
             if hot {
-                fill(p, cell, EDGE);
+                fill(p, cell, pal.edge);
             }
             let color = if current {
-                MINT
+                pal.accent
             } else if hot {
-                BRIGHT
+                pal.bright
             } else {
-                MUTED
+                pal.muted
             };
             let y = cell.center().y;
             let x = if col.text() {
@@ -415,13 +417,13 @@ impl View {
                 } else {
                     Glyph::Down
                 };
-                icon.paint(p, pos2(x, y), 11., MINT);
+                icon.paint(p, pos2(x, y), 11., pal.accent);
                 hline(
                     p,
                     cell.left() + 3.,
                     cell.bottom() - 1.,
                     cell.width() - 6.,
-                    MINT,
+                    pal.accent,
                 );
             }
             if response.on_hover_text(col.hint()).clicked() {
@@ -438,12 +440,13 @@ impl View {
         paused: bool,
         loading: bool,
     ) -> super::Pane {
+        let pal = palette(ui.ctx());
         if self.details_open
             && ui.input(|i| i.pointer.any_pressed() || i.smooth_scroll_delta.y != 0.)
         {
             self.dismiss_details();
         }
-        panel(ui.painter(), r, EDGE, PANEL);
+        panel(ui.painter(), r, pal.edge, pal.panel);
         let inside = r.shrink(2.);
         let bar = inside.with_max_y(inside.top() + if inside.height() < 245. { 42. } else { 52. });
         let switch = self.toolbar(ui, bar, expanded, paused, loading);
@@ -556,12 +559,12 @@ impl View {
                             res.surrender_focus();
                         }
                         if self.selected == Some(i) {
-                            fill(ui.painter(), r, rgb(0x1a3541));
-                            fill(ui.painter(), r.with_max_x(r.left() + 3.), MINT);
+                            fill(ui.painter(), r, pal.selected);
+                            fill(ui.painter(), r.with_max_x(r.left() + 3.), pal.accent);
                         } else if res.hovered() || res.has_focus() {
-                            fill(ui.painter(), r, rgb(0x1b2b42));
+                            fill(ui.painter(), r, pal.hover);
                         } else if i % 2 == 1 {
-                            fill(ui.painter(), r, rgb(0x0e1728));
+                            fill(ui.painter(), r, pal.stripe);
                         }
                         cells(ui.painter(), r, item, &columns, self.column);
                         if self.details_open {
@@ -615,28 +618,34 @@ fn columns(r: Rect) -> [(Column, Rect); 9] {
 }
 
 fn empty(p: &Painter, r: Rect, title: &str, detail: &str) {
+    let pal = palette(p.ctx());
     let y = r.center().y;
-    let sub = p.layout_no_wrap(detail.to_owned(), sans(13.5), MUTED);
+    let sub = p.layout_no_wrap(detail.to_owned(), sans(13.5), pal.muted);
     let x = r.center().x - (sub.size().x + 70.) / 2.;
     let icon = rect(x, y - 23., 46., 46.);
-    field(p, icon, blend(EDGE, CYAN, 0.32), rgb(0x122e3d));
-    Glyph::Container.paint(p, icon.center(), 30., CYAN);
-    left(p, x + 62., y - 10., title, pixel(24.), BRIGHT);
-    p.galley(pos2(x + 62., y + 10. - sub.size().y / 2.), sub, MUTED);
+    field(p, icon, blend(pal.edge, pal.network, 0.32), pal.readout);
+    Glyph::Container.paint(p, icon.center(), 30., pal.network);
+    left(p, x + 62., y - 10., title, pal.display(24.), pal.bright);
+    p.galley(pos2(x + 62., y + 10. - sub.size().y / 2.), sub, pal.muted);
 }
 
 fn heading(ui: &Ui, r: Rect, source: &Engine, count: usize, metadata_only: bool) {
+    let pal = palette(ui.ctx());
     let p = ui.painter();
     let issue = source.status.as_deref().filter(|s| !s.is_empty());
-    let accent = if issue.is_some() { GOLD } else { CYAN };
-    fill(p, r, rgb(0x142638));
+    let accent = if issue.is_some() || metadata_only {
+        pal.warning
+    } else {
+        pal.network
+    };
+    fill(p, r, pal.readout);
     fill(p, r.with_max_x(r.left() + 3.), accent);
-    hline(p, r.left() + 3., r.bottom() - 1., r.width() - 3., LINE);
+    hline(p, r.left() + 3., r.bottom() - 1., r.width() - 3., pal.line);
     Glyph::Container.paint(p, pos2(r.left() + 25., r.center().y), 16., accent);
     let title = r
         .with_min_x(r.left() + 43.)
         .with_max_x(r.left() + r.width() * 0.50);
-    fit(p, title, &source.name, mono(13.), BRIGHT, false);
+    fit(p, title, &source.name, mono(13.), pal.bright, false);
     let status = r
         .with_min_x(title.right() + 12.)
         .with_max_x(r.right() - 12.);
@@ -670,15 +679,15 @@ fn heading(ui: &Ui, r: Rect, source: &Engine, count: usize, metadata_only: bool)
     });
 }
 
-fn status_color(status: &str) -> Color32 {
+fn status_color(pal: &Palette, status: &str) -> Color32 {
     if status.contains("unhealthy") || status.starts_with("Restarting") {
-        CORAL
+        pal.danger
     } else if status.contains("Paused") || status.contains("starting") {
-        GOLD
+        pal.warning
     } else if status.is_empty() {
-        DIM
+        pal.dim
     } else {
-        MINT
+        pal.accent
     }
 }
 
@@ -700,6 +709,7 @@ fn pids(row: &Container) -> String {
 }
 
 fn cells(p: &Painter, r: Rect, row: &Container, columns: &[(Column, Rect); 9], sorted: Column) {
+    let pal = palette(p.ctx());
     let small = r.width() < 1150.;
     let size: f32 = if small { 11.5 } else { 13. };
     let y = r.center().y;
@@ -710,10 +720,18 @@ fn cells(p: &Painter, r: Rect, row: &Container, columns: &[(Column, Rect); 9], s
         let cell = rect(header.left(), r.top(), header.width(), r.height()).shrink2(vec2(7., 0.));
         if col.text() {
             let (text, font, ink) = match col {
-                Name => (row.name.as_str(), sans(size + 1.5), INK),
-                ImageName => (row.image.as_str(), mono(size - 0.5), MUTED),
-                ShortId => (row.id.get(..12).unwrap_or(&row.id), mono(size - 0.5), DIM),
-                _ => (row.status.as_str(), sans(size), status_color(&row.status)),
+                Name => (row.name.as_str(), sans(size + 1.5), pal.text),
+                ImageName => (row.image.as_str(), mono(size - 0.5), pal.muted),
+                ShortId => (
+                    row.id.get(..12).unwrap_or(&row.id),
+                    mono(size - 0.5),
+                    pal.dim,
+                ),
+                _ => (
+                    row.status.as_str(),
+                    sans(size),
+                    status_color(&pal, &row.status),
+                ),
             };
             fit(p, cell, shown(text), font, ink, false);
             continue;
@@ -722,12 +740,20 @@ fn cells(p: &Painter, r: Rect, row: &Container, columns: &[(Column, Rect); 9], s
             Cpu => (
                 fmt::percent(cpu(row)),
                 cpu(row).unwrap_or_default() > 0.,
-                MINT,
+                pal.accent,
             ),
-            Memory => (bytes(row.memory), row.memory.unwrap_or_default() > 0, BLUE),
-            Read => (rate(row.read), row.read.unwrap_or_default() > 0, CORAL),
-            Write => (rate(row.write), row.write.unwrap_or_default() > 0, PINK),
-            Pids => (pids(row), row.pids.unwrap_or_default() > 0, MUTED),
+            Memory => (
+                bytes(row.memory),
+                row.memory.unwrap_or_default() > 0,
+                pal.memory,
+            ),
+            Read => (rate(row.read), row.read.unwrap_or_default() > 0, pal.danger),
+            Write => (
+                rate(row.write),
+                row.write.unwrap_or_default() > 0,
+                pal.upload,
+            ),
+            Pids => (pids(row), row.pids.unwrap_or_default() > 0, pal.muted),
             _ => unreachable!(),
         };
         if col == Memory
@@ -739,15 +765,15 @@ fn cells(p: &Painter, r: Rect, row: &Container, columns: &[(Column, Rect); 9], s
             fill(
                 p,
                 rect(cell.left(), r.bottom() - 4., w, 2.),
-                blend(PANEL, BLUE, 0.65),
+                blend(pal.panel, pal.memory, 0.65),
             );
         }
         let color = if !active {
-            DIM
+            pal.dim
         } else if col == sorted || matches!(col, Cpu | Pids) {
             accent
         } else {
-            blend(INK, accent, 0.36)
+            blend(pal.text, accent, 0.36)
         };
         let font = mono(size.min(cell.width() / (text.len() as f32 * 0.61)));
         right(p, cell.right(), y, text, font, color);
@@ -755,12 +781,13 @@ fn cells(p: &Painter, r: Rect, row: &Container, columns: &[(Column, Rect); 9], s
 }
 
 fn details(ui: &mut Ui, engine: &Engine, row: &Container) {
+    let pal = palette(ui.ctx());
     ui.set_max_width(430.);
-    ui.label(RichText::new(shown(&row.name)).color(BRIGHT).strong());
-    ui.label(RichText::new(&engine.name).color(CYAN));
+    ui.label(RichText::new(shown(&row.name)).color(pal.bright).strong());
+    ui.label(RichText::new(&engine.name).color(pal.network));
     ui.label(shown(&row.status));
     ui.label(RichText::new(shown(&row.image)).monospace());
-    ui.label(RichText::new(shown(&row.id)).monospace().color(MUTED));
+    ui.label(RichText::new(shown(&row.id)).monospace().color(pal.muted));
     ui.separator();
     ui.label(format!(
         "CPU  {}    ·    {}",
@@ -785,13 +812,13 @@ fn details(ui: &mut Ui, engine: &Engine, row: &Container) {
     ));
     ui.label(format!("PIDs  {}", pids(row)));
     if engine.name.starts_with("WSL · ") {
-        ui.label(RichText::new("WSL memory excludes inactive file cache.").color(MUTED));
+        ui.label(RichText::new("WSL memory excludes inactive file cache.").color(pal.muted));
     } else if row.memory.is_some()
         || cpu(row).is_some()
         || row.read.is_some()
         || row.write.is_some()
     {
-        ui.label(RichText::new("Windows Docker stats are approximate.").color(MUTED));
+        ui.label(RichText::new("Windows Docker stats are approximate.").color(pal.muted));
     }
     if cpu(row).is_none()
         || row.memory.is_none()
@@ -801,7 +828,7 @@ fn details(ui: &mut Ui, engine: &Engine, row: &Container) {
     {
         ui.label(
             RichText::new("A dash means a reading is unavailable or still warming up.")
-                .color(MUTED),
+                .color(pal.muted),
         );
     }
 }

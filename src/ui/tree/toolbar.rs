@@ -23,9 +23,10 @@ impl View {
     }
 
     pub(in crate::ui) fn tabs(self, ui: &Ui, r: Rect, views: &[Self], fleet: bool) -> Self {
+        let pal = palette(ui.ctx());
         let p = ui.painter();
         let mut next = self;
-        field(p, r, LINE, INSET);
+        field(p, r, pal.line, pal.inset);
         let width = r.width() / views.len() as f32;
         for (i, &view) in views.iter().enumerate() {
             let (label, hint) = match view {
@@ -38,13 +39,13 @@ impl View {
             let cell = rect(r.left() + i as f32 * width, r.top(), width, r.height());
             let res = click(ui, cell, ("activity-view", view));
             let fg = if view == self {
-                field(p, cell, rgb(0x63528e), rgb(0x272342));
-                VIOLET
+                field(p, cell, pal.alt_edge, pal.alt_bg);
+                pal.secondary
             } else if res.hovered() || res.has_focus() {
-                fill(p, cell.shrink(1.), RAISED);
-                BRIGHT
+                fill(p, cell.shrink(1.), pal.raised);
+                pal.bright
             } else {
-                MUTED
+                pal.muted
             };
             center(p, cell.center().x, cell.center().y, label, sans(13.), fg);
             if res.on_hover_text(hint).clicked() {
@@ -76,13 +77,14 @@ pub(super) enum Tool {
 }
 
 pub(super) fn more_button(ui: &Ui, r: Rect, color: Color32) -> Popup<'_> {
+    let pal = palette(ui.ctx());
     let res = click(ui, r, "activity-more");
     let popup = Popup::menu(&res).gap(4.).width(175.);
     let hot = res.hovered() || res.has_focus() || popup.is_open();
-    let fg = if hot { BRIGHT } else { color };
+    let fg = if hot { pal.bright } else { color };
     let p = ui.painter();
     if hot {
-        field(p, r, EDGE, RAISED);
+        field(p, r, pal.edge, pal.raised);
     }
     center(p, r.center().x - 6., r.center().y, "More", sans(13.), fg);
     Glyph::GearDown.paint(p, pos2(r.right() - 8., r.center().y), 9., fg);
@@ -90,17 +92,18 @@ pub(super) fn more_button(ui: &Ui, r: Rect, color: Color32) -> Popup<'_> {
 }
 
 pub(super) fn menu_item(ui: &mut Ui, label: &str, icon: Glyph, checked: bool, hint: &str) -> bool {
+    let pal = palette(ui.ctx());
     let (r, _) = ui.allocate_exact_size(vec2(171., 30.), Sense::hover());
     let res = click(ui, r, ("activity-tool", label));
     let p = ui.painter();
     let y = r.center().y;
     if res.hovered() || res.has_focus() {
-        fill(p, r, EDGE);
+        fill(p, r, pal.edge);
     }
-    icon.paint(p, pos2(r.left() + 15., y), 16., VIOLET);
-    left(p, r.left() + 30., y, label, sans(13.), BRIGHT);
+    icon.paint(p, pos2(r.left() + 15., y), 16., pal.secondary);
+    left(p, r.left() + 30., y, label, sans(13.), pal.bright);
     if checked {
-        Glyph::Check.paint(p, pos2(r.right() - 13., y), 13., MINT);
+        Glyph::Check.paint(p, pos2(r.right() - 13., y), 13., pal.accent);
     }
     if res.on_hover_text(hint).clicked() {
         ui.close();
@@ -110,17 +113,18 @@ pub(super) fn menu_item(ui: &mut Ui, label: &str, icon: Glyph, checked: bool, hi
 }
 
 pub(super) fn more(ui: &Ui, r: Rect, panel: Option<&Panel>, apps: Option<bool>) -> Option<Tool> {
+    let pal = palette(ui.ctx());
     let tree = panel.filter(|p| !p.is_tasks());
     let frozen = panel.is_some_and(|p| p.frozen);
     let agents = tree.is_some_and(|p| p.filter.agents);
     let grouped = tree.is_some_and(|p| p.filter.grouped);
     let apps_on = panel.is_none() && apps == Some(true);
     let color = if frozen {
-        GOLD
+        pal.warning
     } else if apps_on || agents || grouped {
-        VIOLET
+        pal.secondary
     } else {
-        MUTED
+        pal.muted
     };
     let mut action = None;
     more_button(ui, r, color).show(|ui| {
@@ -271,6 +275,7 @@ impl Panel {
     }
 
     pub(super) fn toolbar(&mut self, ui: &mut Ui, bar: Rect, fleet: bool) {
+        let pal = palette(ui.ctx());
         let y = bar.center().y;
         let freeze = rect(bar.right() - 104., y - 15., 104., 30.);
         let menu = rect(freeze.left() - 75., y - 15., 67., 30.);
@@ -285,9 +290,9 @@ impl Panel {
             self.tool(tool);
         }
         let (label, icon, tint) = if self.frozen {
-            ("Resume", Glyph::Play, GOLD)
+            ("Resume", Glyph::Play, pal.warning)
         } else {
-            ("Freeze", Glyph::Pause, MINT)
+            ("Freeze", Glyph::Pause, pal.accent)
         };
         if swarm::pill(
             ui,
@@ -308,6 +313,7 @@ impl Panel {
     }
 
     pub(super) fn search_bar(&mut self, ui: &mut Ui, search: Rect, inline: bool) {
+        let pal = palette(ui.ctx());
         if self.filter.run.is_some() || self.filter.focus.is_some() {
             let back = search.with_max_x((search.left() + 76.).min(search.right()));
             let context = if let Some((pid, _)) = self.filter.focus {
@@ -322,7 +328,7 @@ impl Panel {
                 back,
                 "Back",
                 Glyph::ArrowLeft,
-                MINT,
+                pal.accent,
                 "Return to the previous view  [Esc]",
             ) {
                 self.back();
@@ -333,7 +339,7 @@ impl Panel {
                     search.with_min_x(back.right() + 10.),
                     &context,
                     sans(13.5),
-                    MUTED,
+                    pal.muted,
                     false,
                 );
             }

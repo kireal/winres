@@ -4,6 +4,7 @@ mod cli;
 pub(crate) mod settings;
 #[cfg(test)]
 mod tests;
+mod theme;
 pub use cli::command;
 
 use eframe::egui::Context;

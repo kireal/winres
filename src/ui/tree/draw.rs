@@ -3,6 +3,7 @@ use super::*;
 
 impl Panel {
     pub(super) fn draw(&mut self, ui: &mut Ui, r: Rect, fleet: bool) {
+        let pal = palette(ui.ctx());
         let before = self.filter.clone();
         self.toolbar(ui, r.with_max_y(r.top() + 54.), fleet);
         let body = r.with_min_y(r.top() + 55.).with_max_y(r.bottom() - 33.);
@@ -37,7 +38,7 @@ impl Panel {
         self.list(ui, list, LayoutKind::Sheet { fleet });
         let p = ui.painter();
         let y = r.bottom() - 10.;
-        hline(p, r.left(), y - 16., r.width(), EDGE);
+        hline(p, r.left(), y - 16., r.width(), pal.edge);
         if self.filter.usage {
             let note = if self.groups.failed() {
                 "Agent board unavailable"
@@ -46,11 +47,18 @@ impl Panel {
             } else {
                 "Sampled processes only   ·   ~ partial   ·   — unavailable"
             };
-            left(p, r.left(), y, note, sans(12.5), MUTED);
+            left(p, r.left(), y, note, sans(12.5), pal.muted);
             return;
         }
         if self.filter.tasks {
-            let summary = left(p, r.left(), y, self.groups.tasks.summary(), mono(12.), INK);
+            let summary = left(
+                p,
+                r.left(),
+                y,
+                self.groups.tasks.summary(),
+                mono(12.),
+                pal.text,
+            );
             let missing = self.groups.tasks.unavailable;
             let hosts = self.groups.tasks.lost_hosts;
             let warning;
@@ -79,9 +87,9 @@ impl Panel {
                 note,
                 sans(12.5),
                 if self.groups.failed() || missing + hosts > 0 {
-                    GOLD
+                    pal.warning
                 } else {
-                    MUTED
+                    pal.muted
                 },
                 true,
             );
@@ -96,7 +104,7 @@ impl Panel {
         } else {
             "Branches include children.  ~ partial   ·   — unavailable"
         };
-        left(p, r.left(), y, help, sans(12.5), MUTED);
+        left(p, r.left(), y, help, sans(12.5), pal.muted);
         right(
             p,
             r.right(),
@@ -107,11 +115,12 @@ impl Panel {
                 "Click a name to focus its branch"
             },
             sans(12.5),
-            if self.frozen { GOLD } else { MUTED },
+            if self.frozen { pal.warning } else { pal.muted },
         );
     }
 
     fn sidebar(&mut self, ui: &mut Ui, side: Rect, fleet: bool) {
+        let pal = palette(ui.ctx());
         let mut child = ui.new_child(
             UiBuilder::new()
                 .id_salt("tree-hosts")
@@ -134,21 +143,30 @@ impl Panel {
                 field(
                     p,
                     area,
-                    if on || res.hovered() { VIOLET } else { EDGE },
-                    if on {
-                        blend(PANEL, VIOLET, 0.14)
+                    if on || res.hovered() {
+                        pal.secondary
                     } else {
-                        INSET
+                        pal.edge
+                    },
+                    if on {
+                        blend(pal.panel, pal.secondary, 0.14)
+                    } else {
+                        pal.inset
                     },
                 );
-                Glyph::Swarm.paint(p, pos2(area.left() + 19., area.center().y), 18., VIOLET);
+                Glyph::Swarm.paint(
+                    p,
+                    pos2(area.left() + 19., area.center().y),
+                    18.,
+                    pal.secondary,
+                );
                 left(
                     p,
                     area.left() + 36.,
                     area.center().y,
                     all,
                     sans(13.5),
-                    BRIGHT,
+                    pal.bright,
                 );
                 right(
                     p,
@@ -156,7 +174,7 @@ impl Panel {
                     area.center().y,
                     total,
                     mono(13.),
-                    VIOLET,
+                    pal.secondary,
                 );
                 if res.clicked() {
                     change = Some(None);
@@ -171,11 +189,11 @@ impl Panel {
                         field(
                             p,
                             area,
-                            if on { VIOLET } else { EDGE },
+                            if on { pal.secondary } else { pal.edge },
                             if on {
-                                blend(PANEL, VIOLET, 0.12)
+                                blend(pal.panel, pal.secondary, 0.12)
                             } else {
-                                RAISED
+                                pal.raised
                             },
                         );
                     }
@@ -183,14 +201,14 @@ impl Panel {
                     fill(
                         p,
                         rect(area.left() + 10., top.center().y - 3., 6., 6.),
-                        m.state.1,
+                        m.state.1.color(&pal),
                     );
                     fit(
                         p,
                         top,
                         &m.title,
                         sans(14.),
-                        if on { VIOLET } else { INK },
+                        if on { pal.secondary } else { pal.text },
                         false,
                     );
                     let info = if self.frozen {
@@ -205,7 +223,7 @@ impl Panel {
                         top.translate(vec2(0., 19.)),
                         &info,
                         sans(12.),
-                        MUTED,
+                        pal.muted,
                         false,
                     );
                     let hint = match &m.id {
@@ -228,7 +246,7 @@ impl Panel {
             side.right() + 4.,
             side.top(),
             side.height(),
-            EDGE,
+            pal.edge,
         );
     }
 
@@ -238,6 +256,7 @@ impl Panel {
         r: Rect,
         mode: LayoutKind<'_>,
     ) -> Option<(Source, Key)> {
+        let pal = palette(ui.ctx());
         let card = matches!(mode, LayoutKind::Card(_));
         let local = matches!(mode, LayoutKind::Local);
         let fleet = matches!(mode, LayoutKind::Sheet { fleet: true });
@@ -361,7 +380,7 @@ impl Panel {
                 r.center().y,
                 label,
                 sans(14.),
-                MUTED,
+                pal.muted,
             );
             return None;
         }
@@ -383,7 +402,8 @@ impl Panel {
         let height = if card {
             25.
         } else if local {
-            30.
+            // Fit whole rows at the top of the list, like the process table.
+            r.height() / (r.height() / 30.).round().max(1.)
         } else {
             35.
         };
@@ -437,13 +457,13 @@ impl Panel {
                 if !local && range.contains(&start) {
                     if card {
                         let bar = area(start);
-                        fill(ui.painter(), bar, RAISED);
+                        fill(ui.painter(), bar, pal.raised);
                         fit(
                             ui.painter(),
                             bar.shrink2(vec2(8., 1.)),
                             &machine.title,
                             sans(12.5),
-                            VIOLET,
+                            pal.secondary,
                             false,
                         );
                     } else {

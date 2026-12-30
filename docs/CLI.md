@@ -1,6 +1,6 @@
 # WinRes CLI
 
-WinRes 0.6.1 includes a CLI in the same Windows x64 executable. Use it to read the [Swarm archive](SwarmAnalytics.md), compare capacity, record advisory jobs and configure the running app. The [agent guide](agent/SKILL.md) is an optional example for tools that support local skills.
+WinRes 0.6.2 includes a CLI in the same Windows x64 executable. Use it to read the [Swarm archive](SwarmAnalytics.md), compare capacity, record advisory jobs and configure the running app. The [agent guide](agent/SKILL.md) is an optional example for tools that support local skills.
 
 ## PowerShell
 
@@ -125,6 +125,31 @@ The following two worker objects belong in the same `workers` array. The first d
 
 Reports live in `%LOCALAPPDATA%\WinRes\Fleets\reports.json`. Other software running as you can read them. Keep credentials, prompts, paths and command lines out of labels. `--private` removes identifiers from output. Fleets stay separate from personal SSH hosts, recording, the viewer, job placement and reservations. WinRes needs no cloud credentials for this workflow.
 
+## Choose a theme
+
+`theme` works when the app is closed. With a running WinRes 0.6.2 window, `set` updates that window and the next launch. Close an older running copy first. The launch option `--theme` affects only the new window. Its value must be an ID.
+
+```powershell
+.\WinRes.exe theme list --json | ConvertFrom-Json
+.\WinRes.exe theme status --json | ConvertFrom-Json
+.\WinRes.exe theme set cascade --dry-run --json | ConvertFrom-Json
+.\WinRes.exe theme set Skye | Out-String
+.\WinRes.exe theme set "Winamp Classic" | Out-String
+.\WinRes.exe --theme studio
+```
+
+Use `theme set` with an ID, a quoted display name or a guide name. Use the ID when two local packs share a name. In the JSON result, `theme` identifies the selected or previewed design and `saved_theme` identifies the preference on disk. `running` distinguishes a live change from a next-launch change. `revision` identifies a local pack edit. A closed-app status reports `fallback: true` if the saved files fail to load.
+
+```powershell
+.\WinRes.exe theme new glacier --base cascade --out ".\My theme" | Out-String
+.\WinRes.exe theme validate ".\My theme\theme.json" | Out-String
+.\WinRes.exe theme install ".\My theme" --dry-run | Out-String
+.\WinRes.exe theme install ".\My theme" | Out-String
+.\WinRes.exe theme set glacier | Out-String
+```
+
+Omit `--out` to create an editable copy in `%LOCALAPPDATA%\WinRes\Themes`. Installation copies the manifest and referenced artwork into a new folder. It refuses to overwrite an existing theme. Edit the installed files and run `theme set glacier` again to reload them. See [theme packs](../themes/README.md) for the schema and limits.
+
 ## Configure the running app
 
 ```powershell
@@ -142,7 +167,8 @@ The first WinRes window for this account and profile owns a local named pipe. Cl
 | `--interval-ms` | `500`, `1000`, `2000` or `5000` |
 | `--monitor` | `swarm` for selected views only, `always` for the lifetime of the app |
 | `--recording` | `off`, `load` or `processes` |
-| `--byte` | `on` or `off` |
+| `--theme` | Built-in or installed theme ID, including `cascade` |
+| `--byte` | `on` or `off` for the current guide |
 | `--local-containers` | `on` or `off` for the local machine detail. The main Containers tab is independent |
 
 ## Query history

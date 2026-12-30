@@ -12,8 +12,8 @@ $priorAppData = $env:LOCALAPPDATA
 $root = Split-Path -Parent $PSScriptRoot
 $profileDir = Join-Path $root ('target\cli tests\' + [Guid]::NewGuid().ToString('N'))
 
-function Invoke-WinResJson([string] $Line, [int] $Expected = 0) {
-    $argv = $Line.Split(' ')
+function Invoke-WinResJson([string] $Line, [int] $Expected = 0, [string[]] $Extra = @()) {
+    $argv = $Line.Split(' ') + $Extra
     $text = (& $exePath @argv --json | Out-String)
     $code = $LASTEXITCODE
     if ($code -ne $Expected) { throw "$Line returned $code (expected $Expected)" }
@@ -46,11 +46,54 @@ try {
     $null = Invoke-WinResJson 'viewer status' 3
     $null = Invoke-WinResJson 'swarm load --since 15m' 3
     $null = Invoke-WinResJson 'swarm load --since invalid' 1
+    $catalog = Invoke-WinResJson 'theme list --private'
+    if (($catalog.themes.key -join ',') -ne 'night,expanse,winamp,cascade,studio' -or $catalog.issues.Count) {
+        throw 'A new profile must offer the five bundled themes'
+    }
+    $choice = Invoke-WinResJson 'theme set Skye --dry-run'
+    if ($choice.running -or $choice.theme -ne 'cascade' -or $choice.saved_theme -ne 'night' -or
+        $choice.changed -or -not $choice.would_change) { throw 'Theme preview changed the profile' }
+    $null = Invoke-WinResJson 'theme new con' 1
+    $null = Invoke-WinResJson 'theme set missing' 1
     $empty = Invoke-WinResJson 'swarm board'
     if ($empty.jobs.Count -ne 0) { throw 'A new board must have no jobs' }
     $preview = Invoke-WinResJson 'swarm add test@fixture.invalid --label Fixture --dry-run'
     if (-not $preview.would_change -or $preview.changed) { throw 'Expected a dry run' }
     if (Test-Path -LiteralPath (Join-Path $profileDir 'WinRes')) { throw 'Read-only commands wrote data' }
+    # Exercise local packs through an actual Windows path containing spaces.
+    $app = [IO.Directory]::CreateDirectory((Join-Path $profileDir 'WinRes')).FullName
+    $source = Join-Path $profileDir 'My theme'
+    $dest = Join-Path $app 'Themes\glacier'
+    $created = Invoke-WinResJson 'theme new glacier --base cascade --out' -Extra @($source)
+    if ($created.installed -or $created.warnings.Count -or $created.guide -ne 'Skye') { throw 'Bad starter pack' }
+    $null = Invoke-WinResJson 'theme status'
+    $null = Invoke-WinResJson 'theme install' -Extra @($source, '--dry-run')
+    if ((Get-ChildItem -LiteralPath $app -Force | Measure-Object).Count) { throw 'Theme preview wrote files' }
+    $manifest = Join-Path $source 'theme.json'
+    $bytes = [IO.File]::ReadAllText($manifest).Replace('"Skye"', '"River"')
+    [IO.File]::WriteAllText($manifest, $bytes, [Text.UTF8Encoding]::new($true))
+    [IO.File]::WriteAllText((Join-Path $source 'unrelated.txt'), 'ignored')
+    $validated = Invoke-WinResJson 'theme validate' -Extra @($manifest)
+    if ($validated.guide -ne 'River' -or $validated.revision -eq $created.revision) { throw 'No revision after edit' }
+    $copy = Invoke-WinResJson 'theme install' -Extra @($manifest)
+    if (-not $copy.installed -or (Test-Path -LiteralPath (Join-Path $dest 'unrelated.txt'))) { throw 'Bad pack copy' }
+    $null = Invoke-WinResJson 'theme install' 2 -Extra @($source)
+    $choice = Invoke-WinResJson 'theme set River'
+    if ($choice.running -or $choice.saved_theme -ne 'glacier' -or $choice.revision -ne $validated.revision) {
+        throw 'Could not select an installed guide while closed'
+    }
+    if ((Invoke-WinResJson 'theme set glacier').changed) { throw 'Reselecting changed the theme' }
+    $portrait = Join-Path $dest 'skye.png'
+    [IO.File]::WriteAllText($portrait, 'broken')
+    $null = Invoke-WinResJson 'theme validate glacier' 1
+    $fallback = Invoke-WinResJson 'theme status'
+    if (-not $fallback.fallback -or $fallback.theme -ne 'night' -or $fallback.saved_theme -ne 'glacier') {
+        throw 'A damaged pack should fall back without losing the preference'
+    }
+    Copy-Item -LiteralPath (Join-Path $source 'skye.png') -Destination $portrait -Force
+    if ((Invoke-WinResJson 'theme status').theme -ne 'glacier') { throw 'Repaired pack was not picked up' }
+    $null = Invoke-WinResJson 'theme set night'
+
     $add = Invoke-WinResJson 'swarm add test@fixture.invalid --label Fixture'
     if (-not $add.changed -or $add.hosts.Count -ne 1) { throw 'Failed to add fixture' }
     $private = Invoke-WinResJson 'swarm hosts --private'
